@@ -208,6 +208,9 @@ override_whitelisted_methods = {
 #         Lead.custom_tin_number
 #         Sales Invoice.custom_efris_fdn / custom_efris_verification_code /
 #             custom_efris_qr_code
+#         Sales Invoice / Payment Entry / Sales Order / Material Request
+#             .custom_sales_pro_reference (the app's OFF-… number; indexed —
+#             the app looks it up before re-sending, so nothing posts twice)
 fixtures = [
     {
         "dt": "Custom Field",
@@ -252,6 +255,10 @@ fixtures = [
                     "Sales Invoice-custom_efris_fdn",
                     "Sales Invoice-custom_efris_verification_code",
                     "Sales Invoice-custom_efris_qr_code",
+                    "Sales Invoice-custom_sales_pro_reference",
+                    "Payment Entry-custom_sales_pro_reference",
+                    "Sales Order-custom_sales_pro_reference",
+                    "Material Request-custom_sales_pro_reference",
                 ],
             ]
         ]
