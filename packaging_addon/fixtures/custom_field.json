@@ -1,0 +1,99 @@
+[
+ {
+  "doctype": "Custom Field",
+  "name": "Payroll Settings-custom_weekly_overtime_section",
+  "dt": "Payroll Settings",
+  "fieldname": "custom_weekly_overtime_section",
+  "label": "Weekly Overtime",
+  "fieldtype": "Section Break",
+  "insert_after": "create_overtime_slip",
+  "module": "Packaging Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payroll Settings-custom_weekly_overtime",
+  "dt": "Payroll Settings",
+  "fieldname": "custom_weekly_overtime",
+  "label": "Pay Overtime on Weekly Hours",
+  "fieldtype": "Check",
+  "insert_after": "custom_weekly_overtime_section",
+  "default": "0",
+  "description": "Overtime is the hours worked in a week beyond the weekly hours below, put on the week's last worked day. Without it, overtime is each day's hours beyond its shift.",
+  "module": "Packaging Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payroll Settings-custom_weekly_overtime_hours",
+  "dt": "Payroll Settings",
+  "fieldname": "custom_weekly_overtime_hours",
+  "label": "Weekly Hours Before Overtime",
+  "fieldtype": "Float",
+  "insert_after": "custom_weekly_overtime",
+  "default": "56",
+  "depends_on": "eval:doc.custom_weekly_overtime",
+  "non_negative": 1,
+  "module": "Packaging Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payroll Settings-custom_week_ends_on",
+  "dt": "Payroll Settings",
+  "fieldname": "custom_week_ends_on",
+  "label": "Week Ends On",
+  "fieldtype": "Select",
+  "insert_after": "custom_weekly_overtime_hours",
+  "options": "Monday\nTuesday\nWednesday\nThursday\nFriday\nSaturday\nSunday",
+  "default": "Sunday",
+  "depends_on": "eval:doc.custom_weekly_overtime",
+  "module": "Packaging Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payroll Settings-custom_weekly_overtime_column",
+  "dt": "Payroll Settings",
+  "fieldname": "custom_weekly_overtime_column",
+  "fieldtype": "Column Break",
+  "insert_after": "custom_week_ends_on",
+  "module": "Packaging Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payroll Settings-custom_weekly_overtime_type",
+  "dt": "Payroll Settings",
+  "fieldname": "custom_weekly_overtime_type",
+  "label": "Overtime Type",
+  "fieldtype": "Link",
+  "insert_after": "custom_weekly_overtime_column",
+  "options": "Overtime Type",
+  "depends_on": "eval:doc.custom_weekly_overtime",
+  "mandatory_depends_on": "eval:doc.custom_weekly_overtime",
+  "description": "Its salary component, rate and multiplier pay the weekly overtime.",
+  "module": "Packaging Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payroll Settings-custom_working_days_per_week",
+  "dt": "Payroll Settings",
+  "fieldname": "custom_working_days_per_week",
+  "label": "Working Days per Week",
+  "fieldtype": "Int",
+  "insert_after": "custom_weekly_overtime_type",
+  "default": "6",
+  "depends_on": "eval:doc.custom_weekly_overtime",
+  "non_negative": 1,
+  "description": "For the hourly rate: a working day is the weekly hours divided by these days.",
+  "module": "Packaging Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Item-custom_is_recycled_material",
+  "dt": "Item",
+  "fieldname": "custom_is_recycled_material",
+  "label": "Recycled Material",
+  "fieldtype": "Check",
+  "insert_after": "include_item_in_manufacturing",
+  "default": "0",
+  "description": "Counted as recycled content when it is used in production (Production Wastage report).",
+  "module": "Packaging Addon"
+ }
+]
