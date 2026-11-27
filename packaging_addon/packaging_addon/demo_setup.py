@@ -3,11 +3,12 @@
 
 """A flexible packaging and printing company, ready to demonstrate:
 
-	bench --site SITE execute packaging_addon.packaging_addon.demo_setup.run \\
-		--kwargs "{'company': 'Your Company Ltd'}"
+	bench --site SITE execute packaging_addon.packaging_addon.demo_setup.run
 
-On a company made with ERPNext's setup wizard (any name, any abbreviation),
-it adds generic demonstration data across the business:
+On the company made with ERPNext's setup wizard (any name, any abbreviation),
+it adds generic demonstration data across the business. A site with several
+companies and no default company names one:
+--kwargs "{'company': 'Your Company Ltd'}".
 
 	Stock       raw materials (resins, masterbatch, inks, non-woven fabric,
 	            label stock), film rolls in progress, finished goods
@@ -378,7 +379,8 @@ def records(company, abbr, currency):
 
 
 # ─── making it ───────────────────────────────────────────────────────────────
-def run(company):
+def run(company=None):
+	company = company or default_company()
 	if not frappe.db.exists("Company", company):
 		frappe.throw(_("No company called {0}. Make it in the setup wizard first.").format(company))
 	abbr, currency = frappe.get_cached_value("Company", company, ["abbr", "default_currency"])
@@ -398,6 +400,20 @@ def run(company):
 	for record, error in failed:
 		print(f"  REFUSED {record.doctype} {describe(record)}: {error}")
 	return {"made": len(made), "kept": len(kept), "refused": len(failed)}
+
+
+def default_company():
+	"""The site's only company, else its default company (the setup wizard sets it)."""
+	companies = frappe.get_all("Company", pluck="name")
+	if not companies:
+		frappe.throw(_("No company yet. Run the setup wizard first."))
+	if len(companies) == 1:
+		return companies[0]
+	default = frappe.db.get_single_value("Global Defaults", "default_company")
+	if default in companies:
+		return default
+	frappe.throw(_("This site has several companies ({0}). Name one: --kwargs \"{{'company': '{1}'}}\"").format(
+		", ".join(companies), companies[0]))
 
 
 def prepare(company, abbr):

@@ -13,22 +13,26 @@ own additions (the `packaging_addon` app).
 
 ## Before the demo
 
-1. A site with ERPNext and HRMS, the company made in the setup wizard
-   (currency UGX), then:
+1. A site with ERPNext, the company made in the setup wizard (currency
+   UGX). Put the site's folder name (in `~/frappe-bench/sites`) on the
+   first line, then paste:
 
    ```bash
-   cd ~/frappe-bench/apps
-   git clone --branch plastic-addon --origin upstream https://github.com/rionatty/stock_addon.git packaging_addon
+   SITE=your-site-name
    cd ~/frappe-bench
+   [ -d apps/hrms ] || bench get-app hrms --branch version-16
+   git clone --branch plastic-addon --origin upstream https://github.com/rionatty/stock_addon.git apps/packaging_addon
    ./env/bin/pip install -e apps/packaging_addon
-   printf '\npackaging_addon\n' >> sites/apps.txt
-   bench --site SITE install-app packaging_addon
-   bench --site SITE migrate
+   grep -qx packaging_addon sites/apps.txt || printf '\npackaging_addon\n' >> sites/apps.txt
+   bench --site "$SITE" install-app packaging_addon
+   bench --site "$SITE" migrate
    bench restart
-   bench --site SITE execute packaging_addon.packaging_addon.demo_setup.run --kwargs "{'company': 'COMPANY NAME'}"
+   bench --site "$SITE" execute packaging_addon.packaging_addon.demo_setup.run
    ```
 
-   It reports what it made and anything ERPNext refused.
+   HRMS is fetched if the bench has none and goes on the site with the app.
+   The last line uses the wizard's company and reports what it made and
+   anything ERPNext refused.
 2. Log in once and click through the steps below, so nothing surprises you.
 3. Keep two browser tabs: one for the walkthrough, one on the Production
    Wastage report.

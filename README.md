@@ -16,7 +16,7 @@ Overtime Slip, Payroll Entry and salary slip then work as HRMS made them.
 For attendance marked before the setting was ticked:
 
 ```bash
-bench --site SITE execute packaging_addon.packaging_addon.weekly_overtime.recalculate \
+bench --site "$SITE" execute packaging_addon.packaging_addon.weekly_overtime.recalculate \
     --kwargs "{'from_date': '2026-11-01', 'to_date': '2026-11-30'}"
 ```
 
@@ -31,12 +31,12 @@ neither are listed rather than guessed.
 ### Demo
 
 ```bash
-bench --site SITE execute packaging_addon.packaging_addon.demo_setup.run \
-    --kwargs "{'company': 'COMPANY NAME'}"
+bench --site "$SITE" execute packaging_addon.packaging_addon.demo_setup.run
 ```
 
-It sets up a packaging and printing company on a company made by the setup
-wizard: items, stores including a recycling yard, machines with hourly
+It sets up a packaging and printing company on the company made by the setup
+wizard (on a site with several, the default company; add
+`--kwargs "{'company': 'Your Company Ltd'}"` to pick another): items, stores including a recycling yard, machines with hourly
 costs, BOMs from recycling through extrusion and printing to bags, DPC
 sheets and labels, suppliers including waste collectors, customers,
 employees, payroll with weekly overtime, and two weeks of attendance.
@@ -47,21 +47,25 @@ walks through it. All figures are for demonstration.
 
 The app lives on the `plastic-addon` branch of the stock_addon repository.
 It is cloned into its own folder, because `bench get-app` would name the
-folder after the repository (`stock_addon`) and clash with stock_addon itself:
+folder after the repository (`stock_addon`) and clash with stock_addon itself.
+Put your site's folder name (in `~/frappe-bench/sites`) on the first line:
 
 ```bash
-cd ~/frappe-bench/apps
-git clone --branch plastic-addon --origin upstream https://github.com/rionatty/stock_addon.git packaging_addon
+SITE=your-site-name
 cd ~/frappe-bench
+[ -d apps/hrms ] || bench get-app hrms --branch version-16
+git clone --branch plastic-addon --origin upstream https://github.com/rionatty/stock_addon.git apps/packaging_addon
 ./env/bin/pip install -e apps/packaging_addon
-printf '\npackaging_addon\n' >> sites/apps.txt
-bench --site SITE install-app packaging_addon
-bench --site SITE migrate
+grep -qx packaging_addon sites/apps.txt || printf '\npackaging_addon\n' >> sites/apps.txt
+bench --site "$SITE" install-app packaging_addon
+bench --site "$SITE" migrate
 bench restart
 ```
 
-Later updates: `cd ~/frappe-bench/apps/packaging_addon && git pull upstream plastic-addon`,
-then migrate. Needs ERPNext and HRMS.
+It needs ERPNext and HRMS: the third line fetches HRMS if the bench has
+none, and installing the app puts HRMS on the site too. Later updates:
+`cd ~/frappe-bench/apps/packaging_addon && git pull upstream plastic-addon`,
+then `bench --site "$SITE" migrate` and `bench restart`.
 
 #### License
 
