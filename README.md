@@ -34,9 +34,9 @@ neither are listed rather than guessed.
 bench --site "$SITE" execute packaging_addon.packaging_addon.demo_setup.run --kwargs "{'company': 'Packaging Demo Ltd', 'abbr': 'PDL'}"
 ```
 
-It sets up a packaging and printing company on the company made by the setup
-wizard (on a site with several, the default company; add
-`--kwargs "{'company': 'Your Company Ltd'}"` to pick another): items, stores including a recycling yard, machines with hourly
+It sets up a packaging and printing business in the company named, making
+the company first if it does not exist yet, as the setup wizard would
+(standard chart, stores, UGX): items, stores including a recycling yard, machines with hourly
 costs, BOMs from recycling through extrusion and printing to bags, DPC
 sheets and labels, suppliers including waste collectors, customers,
 employees, payroll with weekly overtime, and two weeks of attendance.

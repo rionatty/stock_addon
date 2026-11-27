@@ -31,8 +31,9 @@ own additions (the `packaging_addon` app).
    ```
 
    HRMS is fetched if the bench has none and goes on the site with the app.
-   The last line uses the wizard's company and reports what it made and
-   anything ERPNext refused.
+   The last line makes the demo's company if it does not exist yet
+   (standard chart, stores, UGX) and reports what it made and anything
+   ERPNext refused.
 2. Log in once and click through the steps below, so nothing surprises you.
 3. Keep two browser tabs: one for the walkthrough, one on the Production
    Wastage report.
