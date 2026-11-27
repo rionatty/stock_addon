@@ -3,12 +3,13 @@
 
 """A flexible packaging and printing company, ready to demonstrate:
 
-	bench --site SITE execute packaging_addon.packaging_addon.demo_setup.run
+	bench --site SITE execute packaging_addon.packaging_addon.demo_setup.run \\
+		--kwargs "{'company': 'Packaging Demo Ltd', 'abbr': 'PDL'}"
 
-On the company made with ERPNext's setup wizard (any name, any abbreviation),
-it adds generic demonstration data across the business. A site with several
-companies and no default company names one:
---kwargs "{'company': 'Your Company Ltd'}".
+A company that does not exist yet is made the way the setup wizard makes
+one (standard chart, stores, UGX), so on a shared site the demo keeps to a
+company of its own. On a site with only the wizard's company, the company
+can be left out. It adds generic demonstration data across the business:
 
 	Stock       raw materials (resins, masterbatch, inks, non-woven fabric,
 	            label stock), film rolls in progress, finished goods
@@ -379,10 +380,10 @@ def records(company, abbr, currency):
 
 
 # ─── making it ───────────────────────────────────────────────────────────────
-def run(company=None):
+def run(company=None, abbr=None):
 	company = company or default_company()
 	if not frappe.db.exists("Company", company):
-		frappe.throw(_("No company called {0}. Make it in the setup wizard first.").format(company))
+		make_company(company, abbr)
 	abbr, currency = frappe.get_cached_value("Company", company, ["abbr", "default_currency"])
 
 	prepare(company, abbr)
@@ -403,17 +404,23 @@ def run(company=None):
 
 
 def default_company():
-	"""The site's only company, else its default company (the setup wizard sets it)."""
+	"""The site's only company. With several, the demo is not put into one of them unasked."""
 	companies = frappe.get_all("Company", pluck="name")
-	if not companies:
-		frappe.throw(_("No company yet. Run the setup wizard first."))
 	if len(companies) == 1:
 		return companies[0]
-	default = frappe.db.get_single_value("Global Defaults", "default_company")
-	if default in companies:
-		return default
-	frappe.throw(_("This site has several companies ({0}). Name one: --kwargs \"{{'company': '{1}'}}\"").format(
-		", ".join(companies), companies[0]))
+	frappe.throw(_("Name the demo's company: --kwargs \"{{'company': 'Packaging Demo Ltd', 'abbr': 'PDL'}}\". "
+		"A new name makes a new company. This site has: {0}").format(", ".join(companies) or _("none")))
+
+
+def make_company(company, abbr=None):
+	"""A company of its own for the demo, made as the setup wizard makes one; ERPNext
+	adds the standard chart, the stores and a cost centre as it is inserted."""
+	frappe.get_doc({
+		"doctype": "Company", "company_name": company, "abbr": abbr, "default_currency": "UGX",
+		"country": "Uganda", "enable_perpetual_inventory": 1,
+		"create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard",
+	}).insert(ignore_permissions=True)
+	print(f"Made company {company}.")
 
 
 def prepare(company, abbr):

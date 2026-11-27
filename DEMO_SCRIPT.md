@@ -27,7 +27,7 @@ own additions (the `packaging_addon` app).
    bench --site "$SITE" install-app packaging_addon
    bench --site "$SITE" migrate
    bench restart
-   bench --site "$SITE" execute packaging_addon.packaging_addon.demo_setup.run
+   bench --site "$SITE" execute packaging_addon.packaging_addon.demo_setup.run --kwargs "{'company': 'Packaging Demo Ltd', 'abbr': 'PDL'}"
    ```
 
    HRMS is fetched if the bench has none and goes on the site with the app.

@@ -31,7 +31,7 @@ neither are listed rather than guessed.
 ### Demo
 
 ```bash
-bench --site "$SITE" execute packaging_addon.packaging_addon.demo_setup.run
+bench --site "$SITE" execute packaging_addon.packaging_addon.demo_setup.run --kwargs "{'company': 'Packaging Demo Ltd', 'abbr': 'PDL'}"
 ```
 
 It sets up a packaging and printing company on the company made by the setup
