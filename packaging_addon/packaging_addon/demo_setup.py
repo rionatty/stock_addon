@@ -215,6 +215,13 @@ PUBLIC_HOLIDAYS = [
 # Each band starts one shilling above the last: HRMS taxes a band as (to - from + 1).
 TAX_BANDS = [(0, 2820000, 0), (2820001, 4020000, 10), (4020001, 4920000, 20), (4920001, 120000000, 30),
 	(120000001, None, 40)]
+COMPONENTS = [  # salary component, abbreviation, type, the ledger it books to, settings
+	("Basic Salary", "BS", "Earning", "Salary", {"depends_on_payment_days": 1, "is_tax_applicable": 1}),
+	("Overtime", "OT", "Earning", "Salary", {"depends_on_payment_days": 0, "is_tax_applicable": 1}),
+	("NSSF Employee", "NSSF", "Deduction", "NSSF Payable", {"depends_on_payment_days": 0}),
+	("PAYE", "PAYE", "Deduction", "PAYE Payable", {"depends_on_payment_days": 0, "is_income_tax_component": 1,
+		"variable_based_on_taxable_salary": 1}),
+]
 
 
 def records(company, abbr, currency):
@@ -324,15 +331,9 @@ def records(company, abbr, currency):
 	out.append(Record({"doctype": "Holiday List", "holiday_list_name": HOLIDAY_LIST, "from_date": "2026-01-01",
 		"to_date": "2026-12-31", "weekly_off": "Sunday", "holidays": holidays}, {"holiday_list_name": HOLIDAY_LIST}))
 
-	for name, abbreviation, kind, ledger, extra in [
-		("Basic Salary", "BS", "Earning", "Salary", {"depends_on_payment_days": 1, "is_tax_applicable": 1}),
-		("Overtime", "OT", "Earning", "Salary", {"depends_on_payment_days": 0, "is_tax_applicable": 1}),
-		("NSSF Employee", "NSSF", "Deduction", "NSSF Payable", {"depends_on_payment_days": 0}),
-		("PAYE", "PAYE", "Deduction", "PAYE Payable", {"depends_on_payment_days": 0, "is_income_tax_component": 1,
-			"variable_based_on_taxable_salary": 1}),
-	]:
+	for name, abbreviation, kind, ledger_name, extra in COMPONENTS:
 		doc = {"doctype": "Salary Component", "salary_component": name, "salary_component_abbr": abbreviation,
-			"type": kind, "accounts": [{"company": company, "account": account(ledger)}]}
+			"type": kind, "accounts": [{"company": company, "account": account(ledger_name)}]}
 		doc.update(extra)
 		out.append(Record(doc, {"salary_component": name}))
 
@@ -357,9 +358,10 @@ def records(company, abbr, currency):
 			{"salary_component": "PAYE", "abbr": "PAYE"},
 		]}, {"name": STRUCTURE, "docstatus": 1}, submit=True))
 
-	for first, last, gender, born, joined, department, designation, salary, week1, week2 in EMPLOYEES:
+	for n, (first, last, gender, born, joined, department, designation, salary, week1, week2) in enumerate(EMPLOYEES, 1):
+		# sites that name employees by Employee Number (HR Settings) make it mandatory
 		out.append(Record({"doctype": "Employee", "first_name": first, "last_name": last, "gender": gender,
-			"date_of_birth": born, "date_of_joining": joined, "company": company, "status": "Active",
+			"employee_number": f"{abbr}-{n:03d}", "date_of_birth": born, "date_of_joining": joined, "company": company, "status": "Active",
 			"department": dept(department), "designation": designation, "holiday_list": HOLIDAY_LIST,
 			"default_shift": SHIFT}, {"first_name": first, "last_name": last, "company": company}))
 	for first, last, gender, born, joined, department, designation, salary, week1, week2 in EMPLOYEES:
@@ -394,6 +396,7 @@ def run(company=None, abbr=None):
 			set_weekly_overtime()
 		outcome = ensure(record)
 		(made if outcome is True else kept if outcome is None else failed).append((record, outcome))
+	link_component_accounts(company)
 	frappe.db.set_value("Company", company, "default_holiday_list", HOLIDAY_LIST)
 	frappe.db.commit()
 
@@ -424,18 +427,62 @@ def make_company(company, abbr=None):
 
 
 def prepare(company, abbr):
-	"""What the records lean on: ERPNext's "Raw Material" item group made a group,
-	and the two payroll liability ledgers."""
+	"""What the records lean on: ERPNext's "Raw Material" item group made a group, and
+	the ledgers the demo books to, made where the company's chart has none."""
 	if frappe.db.exists("Item Group", "Raw Material") and not frappe.db.get_value("Item Group", "Raw Material", "is_group"):
 		if not frappe.db.exists("Item", {"item_group": "Raw Material"}):
 			frappe.db.set_value("Item Group", "Raw Material", "is_group", 1)
 
-	parent = (frappe.db.get_value("Account", {"account_name": "Duties and Taxes", "company": company, "is_group": 1})
-		or frappe.db.get_value("Account", {"account_name": "Current Liabilities", "company": company, "is_group": 1}))
+	ledger(company, "Temporary Opening", "Asset", ("Temporary Accounts",), account_type="Temporary")  # opening stock
+	ledger(company, "Salary", "Expense", ("Indirect Expenses",))
 	for name in ("NSSF Payable", "PAYE Payable"):
-		if parent and not frappe.db.exists("Account", {"account_name": name, "company": company}):
-			frappe.get_doc({"doctype": "Account", "account_name": name, "parent_account": parent, "company": company,
-				"is_group": 0}).insert(ignore_permissions=True)
+		ledger(company, name, "Liability", ("Duties and Taxes", "Current Liabilities"))
+	# HRMS submits a Payroll Entry only against a payroll payable ledger of type Payable
+	payable = frappe.db.get_value("Company", company, "default_payroll_payable_account") or ledger(
+		company, "Payroll Payable", "Liability", ("Current Liabilities", "Duties and Taxes"))
+	if payable:
+		frappe.db.set_value("Account", payable, "account_type", "Payable")
+		frappe.db.set_value("Company", company, "default_payroll_payable_account", payable)
+
+
+def ledger(company, account_name, root_type, groups=(), account_type=None):
+	"""The company's ledger of that name (with an account type: any ledger of that type).
+	When it has none, it is made under the first of `groups` the chart has, else under
+	the chart's root of that type."""
+	wanted = {"account_type": account_type} if account_type else {"account_name": account_name}
+	found = frappe.db.get_value("Account", {"company": company, "is_group": 0, **wanted})
+	if found:
+		return found
+	found = frappe.db.get_value("Account", {"account_name": account_name, "company": company, "is_group": 0})
+	if found:  # there, without the type the demo needs
+		frappe.db.set_value("Account", found, "account_type", account_type)
+		return found
+	parent = next(filter(None, (frappe.db.get_value("Account", {"account_name": group, "company": company,
+		"is_group": 1}) for group in groups)), None) or next(iter(frappe.get_all("Account", filters={
+		"company": company, "root_type": root_type, "is_group": 1}, order_by="lft asc", limit=1, pluck="name")), None)
+	if not parent:
+		return None
+	return frappe.get_doc({"doctype": "Account", "account_name": account_name, "parent_account": parent,
+		"company": company, "is_group": 0, "account_type": account_type or ""}).insert(ignore_permissions=True).name
+
+
+def link_component_accounts(company):
+	"""Salary components already on the site (made for another company, say) get this
+	company's ledgers too, or its payroll could not be booked."""
+	for name, _abbreviation, _kind, ledger_name, _extra in COMPONENTS:
+		account = frappe.db.get_value("Account", {"account_name": ledger_name, "company": company, "is_group": 0})
+		if not account or not frappe.db.exists("Salary Component", name):
+			continue
+		component = frappe.get_doc("Salary Component", name)
+		if any(row.get("company") == company for row in component.get("accounts") or []):
+			continue
+		frappe.db.savepoint("packaging_demo")
+		try:
+			component.append("accounts", {"company": company, "account": account})
+			component.save(ignore_permissions=True)
+		except Exception as e:
+			frappe.db.rollback(save_point="packaging_demo")
+			print(f"  Salary Component {name}: could not add {account}: {e}")
 
 
 def weekly_overtime_ready():
@@ -499,6 +546,8 @@ def describe(record):
 		"supplier_group_name"):
 		if doc.get(field):
 			return doc[field]
+	if doc.get("first_name"):
+		return f"{doc['first_name']} {doc.get('last_name', '')}"
 	if doc.get("employee"):
 		return f"{doc['employee']} {doc.get('attendance_date', '')}"
 	return ""
