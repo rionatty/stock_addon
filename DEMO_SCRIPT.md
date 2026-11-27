@@ -17,9 +17,14 @@ own additions (the `packaging_addon` app).
    (currency UGX), then:
 
    ```bash
-   bench get-app --branch main <this app's repository>
+   cd ~/frappe-bench/apps
+   git clone --branch plastic-addon --origin upstream https://github.com/rionatty/stock_addon.git packaging_addon
+   cd ~/frappe-bench
+   ./env/bin/pip install -e apps/packaging_addon
+   printf '\npackaging_addon\n' >> sites/apps.txt
    bench --site SITE install-app packaging_addon
    bench --site SITE migrate
+   bench restart
    bench --site SITE execute packaging_addon.packaging_addon.demo_setup.run --kwargs "{'company': 'COMPANY NAME'}"
    ```
 

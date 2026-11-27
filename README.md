@@ -45,13 +45,23 @@ walks through it. All figures are for demonstration.
 
 ### Install
 
+The app lives on the `plastic-addon` branch of the stock_addon repository.
+It is cloned into its own folder, because `bench get-app` would name the
+folder after the repository (`stock_addon`) and clash with stock_addon itself:
+
 ```bash
-bench get-app --branch main <repository url>
+cd ~/frappe-bench/apps
+git clone --branch plastic-addon --origin upstream https://github.com/rionatty/stock_addon.git packaging_addon
+cd ~/frappe-bench
+./env/bin/pip install -e apps/packaging_addon
+printf '\npackaging_addon\n' >> sites/apps.txt
 bench --site SITE install-app packaging_addon
 bench --site SITE migrate
+bench restart
 ```
 
-Needs ERPNext and HRMS.
+Later updates: `cd ~/frappe-bench/apps/packaging_addon && git pull upstream plastic-addon`,
+then migrate. Needs ERPNext and HRMS.
 
 #### License
 
