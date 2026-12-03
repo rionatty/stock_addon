@@ -127,6 +127,16 @@ class TestLandedCostBreakdown(unittest.TestCase):
 		together = self.rows(freight, the_rest, section="unit")
 		self.assertEqual(self.figures(together, "landed"), [(4650,), (1350,), (5600,), (2400,), (14000,)])
 
+	def test_an_item_on_two_lines_keeps_both(self):
+		# two batches on a Stock Entry: no purchase_receipt_item to tell them apart
+		batches = [("Red Tops", 300, 11.5), ("Red Tops", 100, 12)]
+		freight = make_voucher("LCV-1", items=batches, charges=[("Freight", 400)])
+		duty = make_voucher("LCV-2", items=batches, charges=[("Duty", 100)])
+		self.assertEqual(
+			self.figures(self.rows(freight, duty, section="unit"), "qty", "amount", "allocated"),
+			[(300, 3450, 375), (100, 1200, 125), (400, 4650, 500)],
+		)
+
 	def test_vouchers_are_grouped_through_a_shared_receipt(self):
 		first = make_voucher("LCV-1", receipts=("REC-1",))
 		apart = make_voucher("LCV-2", receipts=("REC-9",))

@@ -23,7 +23,7 @@ Amounts are in the company's currency, a charge entered in another one at the
 voucher's rate. VAT Paid on a voucher is claimed back, so it is not a cost here.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import frappe
 from frappe import _
@@ -225,9 +225,14 @@ def make_shipment(vouchers, item_names=None, precision=2):
 			section: allocate([line.get(fieldname) for line in voucher.lines], total, precision)
 			for section, (fieldname, _name) in SPREAD_BY.items()
 		}
+		times = Counter()
 		for index, line in enumerate(voucher.lines):
-			# the same line of a receipt on two vouchers is the same goods
-			key = (line.receipt_document, line.get("purchase_receipt_item") or line.item_code)
+			# The same line of a receipt on two vouchers is the same goods. A line of
+			# a Stock Entry has no purchase_receipt_item: it goes by its item, and by
+			# which of the item's lines there it is.
+			item = (line.receipt_document, line.item_code)
+			times[item] += 1
+			key = (line.receipt_document, line.get("purchase_receipt_item") or (*item, times[item]))
 			goods = lines.setdefault(
 				key,
 				frappe._dict(
