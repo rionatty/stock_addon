@@ -8,3 +8,4 @@ stock_addon.patches.v1_0.coerce_numeric_custom_fields
 [post_model_sync]
 # Patches added in this section will be executed after doctypes are migrated
 stock_addon.patches.v1_0.rename_stock_report
+stock_addon.patches.v1_0.remove_landed_cost_breakdown

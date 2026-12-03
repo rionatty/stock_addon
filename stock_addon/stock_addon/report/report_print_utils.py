@@ -5,9 +5,7 @@
 
 Produces the same styled, print-ready HTML used by the van-sales reports so the
 Print button looks uniform across all of them. A report's whitelisted
-get_pdf_html() just forwards its title, filters, columns and data here; one
-that prints more than a single table builds its own body and puts it on the
-same page with render_report_page().
+get_pdf_html() just forwards its title, filters, columns and data here.
 """
 
 import json
@@ -70,7 +68,16 @@ def render_report_pdf(title, filters, columns, data):
 	data = _load(data) if isinstance(data, str) else (data or [])
 
 	company = filters.get("company")
-	currency = frappe.get_cached_value("Company", company, "default_currency") if company else "USD"
+	company_doc = frappe.get_doc("Company", company) if company else None
+	currency = company_doc.default_currency if company_doc else "USD"
+
+	letter_head = ""
+	if company_doc and company_doc.default_letter_head:
+		try:
+			lh = frappe.get_doc("Letter Head", company_doc.default_letter_head)
+			letter_head = lh.content or ""
+		except Exception:
+			letter_head = ""
 
 	# only show columns that are not hidden / not the helper currency column
 	view_cols = [
@@ -101,33 +108,6 @@ def render_report_pdf(title, filters, columns, data):
 			tds += f'<td class="{align.strip()}">{val}</td>'
 		rows_html += f'<tr class="{row_cls}">{tds}</tr>'
 
-	table = (
-		'<table class="report-table"><thead><tr>'
-		+ head_html
-		+ "</tr></thead><tbody>"
-		+ rows_html
-		+ "</tbody></table>"
-	)
-	return render_report_page(title, filters, table)
-
-
-def render_report_page(title, filters, body, css=""):
-	"""The page every report prints on, around a body of HTML: letterhead,
-	title, applied filters, then the body, the signatures and the footer.
-	`css` comes after the page's own, so it can change it."""
-	filters = frappe._dict(_load(filters) if isinstance(filters, str) else (filters or {}))
-
-	company = filters.get("company")
-	company_doc = frappe.get_doc("Company", company) if company else None
-
-	letter_head = ""
-	if company_doc and company_doc.default_letter_head:
-		try:
-			lh = frappe.get_doc("Letter Head", company_doc.default_letter_head)
-			letter_head = lh.content or ""
-		except Exception:
-			letter_head = ""
-
 	# applied filters
 	filter_html = ""
 	for key, value in filters.items():
@@ -156,7 +136,7 @@ def render_report_page(title, filters, body, css=""):
 	html = (
 		'<!DOCTYPE html><html><head><meta charset="UTF-8">'
 		f"<title>{frappe.utils.escape_html(title)}</title>"
-		"<style>" + _CSS + css + "</style></head><body>"
+		"<style>" + _CSS + "</style></head><body>"
 		+ letter_head_html
 		+ '<div class="report-header">'
 		'<div class="report-title">'
@@ -174,7 +154,11 @@ def render_report_page(title, filters, body, css=""):
 			if filter_html
 			else ""
 		)
-		+ body
+		+ '<table class="report-table"><thead><tr>'
+		+ head_html
+		+ "</tr></thead><tbody>"
+		+ rows_html
+		+ "</tbody></table>"
 		+ '<div class="signature-section">'
 		'<div class="signature-box"><div class="signature-line"></div><div><strong>Prepared By</strong></div></div>'
 		'<div class="signature-box"><div class="signature-line"></div><div><strong>Verified By</strong></div></div>'

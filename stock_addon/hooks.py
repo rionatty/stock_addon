@@ -146,7 +146,6 @@ after_migrate = [
     "stock_addon.stock_addon.workspace_setup.add_journey_plan_to_accounts_workspace",
     # Landed Cost Voucher shown on Buying (beside Purchase Invoice), not Stock
     "stock_addon.stock_addon.workspace_setup.move_landed_cost_voucher_to_buying_workspace",
-    "stock_addon.stock_addon.workspace_setup.add_landed_cost_breakdown_to_buying_workspace",
     # Fields on another app's doctype — created here, not as fixtures, so a
     # site without HRMS loses the feature rather than the migrate.
     "stock_addon.stock_addon.hr_fields.ensure_hr_fields",
