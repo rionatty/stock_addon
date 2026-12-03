@@ -143,6 +143,17 @@ frappe.ui.form.on("Landed Cost Purchase Receipt", {
         frm.refresh_field("taxes");
     }
 
+    // The Landed Cost Breakdown report for this voucher. On a draft too: there
+    // the two ways to distribute its charges can be compared before submitting.
+    function add_breakdown_button(frm) {
+        if (frm.is_new() || frm.doc.docstatus === 2) return;
+
+        frm.add_custom_button(__("Landed Cost Breakdown"), () => {
+            frappe.route_options = { company: frm.doc.company, landed_cost_voucher: frm.doc.name };
+            frappe.set_route("query-report", "Landed Cost Breakdown");
+        });
+    }
+
     frappe.ui.form.on("Landed Cost Voucher", {
         setup(frm) {
             VAT_ACCOUNT_FIELDS.forEach((fieldname) => {
@@ -152,6 +163,10 @@ frappe.ui.form.on("Landed Cost Purchase Receipt", {
 
         onload(frm) {
             fill_new_voucher(frm);
+        },
+
+        refresh(frm) {
+            add_breakdown_button(frm);
         },
 
         company(frm) {

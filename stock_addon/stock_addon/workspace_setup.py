@@ -388,6 +388,31 @@ def move_landed_cost_voucher_to_buying_workspace():
 		frappe.db.commit()
 
 
+def add_landed_cost_breakdown_to_buying_workspace():
+	"""Link the Landed Cost Breakdown report on the Buying workspace, just
+	below Landed Cost Voucher. Runs after the voucher has been put there."""
+	report = "Landed Cost Breakdown"
+	if not frappe.db.exists("Workspace", BUYING_WORKSPACE) or not frappe.db.exists("Report", report):
+		return
+
+	buying = frappe.get_doc("Workspace", BUYING_WORKSPACE)
+	added = _insert_link_in_card(buying, BUYING_CARD, LANDED_COST_VOUCHER, {
+		"type": "Link",
+		"label": report,
+		"link_type": "Report",
+		"link_to": report,
+		"is_query_report": 1,
+		"onboard": 0,
+		"hidden": 0,
+	})
+	if not added:
+		return
+
+	buying.flags.ignore_permissions = True
+	buying.save()
+	frappe.db.commit()
+
+
 def _content_blocks(ws):
 	import json
 
