@@ -12,11 +12,15 @@ One section per submitted Landed Cost Voucher:
 
 A grand-total row, summary cards (FOB / LC expenses / landed value /
 average uplift) and an expenses-by-charge chart round the report off.
+
+Every amount is in company currency. A charge billed in another currency
+also says what it was in its own, e.g. "Freight (USD 900.00 at 3,500.00)",
+so the line can still be matched to the supplier's bill.
 """
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import flt, fmt_money
 
 
 def execute(filters=None):
@@ -64,7 +68,7 @@ def get_vouchers(filters):
 
     return frappe.db.sql(
         """
-        SELECT lcv.name, lcv.posting_date, lcv.total_taxes_and_charges
+        SELECT lcv.name, lcv.company, lcv.posting_date, lcv.total_taxes_and_charges
         FROM `tabLanded Cost Voucher` lcv
         WHERE {conditions}
         ORDER BY lcv.posting_date, lcv.name
@@ -90,7 +94,8 @@ def build_rows(vouchers, filters):
         charges = frappe.get_all(
             "Landed Cost Taxes and Charges",
             filters={"parent": lcv.name, "parenttype": "Landed Cost Voucher"},
-            fields=["description", "expense_account", "amount", "custom_supplier"],
+            fields=["description", "expense_account", "amount", "base_amount",
+                    "account_currency", "exchange_rate", "custom_supplier"],
             order_by="idx",
         )
 
@@ -133,15 +138,20 @@ def build_rows(vouchers, filters):
 
         # ----- expense breakdown -----
         data.append({"particulars": _("Landed Cost Expenses:"), "bold": 1, "is_subheader": 1})
+        company_currency = frappe.get_cached_value("Company", lcv.company, "default_currency")
         for ch in charges:
+            # `amount` is in the expense account's own currency; base_amount is
+            # what was spread over the items above.
+            charge = flt(ch.base_amount)
             data.append({
-                "particulars": "    " + (ch.description or ch.expense_account or ""),
+                "particulars": "    " + (ch.description or ch.expense_account or "")
+                + foreign_amount(ch, company_currency),
                 "party": ch.custom_supplier or ch.expense_account,
-                "lc_amount": flt(ch.amount),
+                "lc_amount": charge,
                 "is_expense": 1,
             })
             key = ch.description or ch.expense_account or _("Other")
-            expense_totals[key] = expense_totals.get(key, 0) + flt(ch.amount)
+            expense_totals[key] = expense_totals.get(key, 0) + charge
 
         # ----- voucher total -----
         data.append({
@@ -171,6 +181,15 @@ def build_rows(vouchers, filters):
         })
 
     return data, totals, expense_totals
+
+
+def foreign_amount(charge, company_currency):
+    """What a charge was billed in another currency; empty for a local one."""
+    if not charge.account_currency or charge.account_currency == company_currency:
+        return ""
+    return " ({0} {1} {2} {3})".format(
+        charge.account_currency, fmt_money(charge.amount), _("at"), fmt_money(charge.exchange_rate)
+    )
 
 
 def get_chart(expense_totals):
