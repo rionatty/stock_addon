@@ -467,8 +467,11 @@ def _sync_taxes():
             })
             added += 1
 
-    settings.flags.ignore_permissions = True
-    settings.save()
+    # Only when something changed: saving marks the settings as edited, and
+    # whoever has them open is then refused their own save.
+    if added or refreshed:
+        settings.flags.ignore_permissions = True
+        settings.save()
     msg = _("Tax codes synced from SAP: {0} added, {1} refreshed, {2} scanned").format(
         added, refreshed, len(rows))
     log_sap("Masters", "Success", "VatGroups", message=msg)

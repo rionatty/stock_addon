@@ -3,6 +3,9 @@
 
 """Sales Invoice document events.
 
+Before-validate hook (wired in hooks.py):
+  - A sale from Sales Pro keeps its prices, whatever Pricing Rule there is.
+
 Validate hook (wired in hooks.py):
   - Return Reason = Expiry:
       • Force item warehouse to Expiry Return Warehouse (Stock Addon Settings).
@@ -18,6 +21,16 @@ Validate hook (wired in hooks.py):
 import frappe
 from frappe import _
 from frappe.utils import flt
+
+
+def keep_the_price_on_the_receipt(doc, method=None):
+    """The phone has printed the receipt and taken the money by the time its
+    invoice arrives. It knows the price lists and the special prices from SAP,
+    but none of the other discounts; giving one here would leave ERPNext and
+    SAP with another total than the customer has on paper.
+    """
+    if doc.is_new() and doc.get("custom_sales_pro_reference"):
+        doc.ignore_pricing_rule = 1
 
 
 def validate(doc, method=None):

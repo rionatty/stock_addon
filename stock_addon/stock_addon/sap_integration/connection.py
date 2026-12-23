@@ -14,6 +14,7 @@ success/failure is recorded in the "SAP Integration Log" doctype via
 """
 
 import json
+from urllib.parse import urljoin
 
 import requests
 import urllib3
@@ -26,11 +27,78 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 SESSION_CACHE_KEY = "sap_b1_session_cookies"
 
+# The database was busy for a moment. Nothing is wrong with the document, so
+# it must not be put aside for a person: the next run finds it free.
+DATABASE_BUSY = (frappe.QueryDeadlockError, frappe.QueryTimeoutError)
+
 
 class SAPError(frappe.ValidationError):
     """Subclassing ValidationError means whitelisted buttons surface the
     actual message as a clean red dialog instead of 'Server Error'."""
+
+    # True when SAP answered and the answer was no; asking again later will
+    # not change it. Otherwise SAP was not there to answer.
+    refused = False
+
+
+class SAPUnsure(SAPError):
+    """SAP may have saved the document: it was sent, and no answer came back.
+
+    Kept apart from an ordinary refusal because the two need opposite
+    handling. A refused document is certainly not in SAP and can simply be
+    sent again; this one has to be looked for there first, or sending it
+    again books it twice.
+    """
     pass
+
+
+# -------------------------------------------------- naming where it came from
+#
+# What the ERPNext document number is called on the SAP side. It appears in
+# Remarks, Comments and Memo — the fields a person reads in SAP — and names
+# the system the number belongs to, which to anyone in SAP is Sales Pro
+# rather than the framework underneath it.
+#
+# Written by the push and read back by the pull, so both take it from here.
+# The pull used to carry its own copy of the wording: renaming the label on
+# one side left it unable to recognise a single payment sent from here.
+ORIGIN_LABEL = "SalesPro integration number"
+# Documents already in SAP carry whatever the label was when they were sent.
+ORIGIN_LABELS = (ORIGIN_LABEL, "ERPNext")
+
+
+def origin_text(name):
+    """The remark that says which ERPNext document this is."""
+    return f"{ORIGIN_LABEL} {name}"
+
+
+def origin_reference(text):
+    """The ERPNext document name in a SAP remark, or None.
+
+    Anything not starting with one of our labels is a remark somebody typed
+    in SAP, and names nothing here.
+    """
+    text = (text or "").strip()
+    for label in ORIGIN_LABELS:
+        if text.startswith(label + " "):
+            words = text[len(label):].split()
+            return words[0] if words else None
+    return None
+
+
+def odata_text(value):
+    """A value quoted for $filter: OData doubles an apostrophe."""
+    return "'{0}'".format(str(value).replace("'", "''"))
+
+
+def is_cancelled(row):
+    """A cancelled SAP document, or the opposite one SAP raised to cancel it.
+
+    The second is not marked Cancelled — its CancelStatus is what says so. It
+    carries the same reference as the document it cancels, so it is easily
+    taken for the real one.
+    """
+    return row.get("Cancelled") == "tYES" or row.get("CancelStatus") in ("csYes", "csCancellation")
 
 
 def get_settings():
@@ -67,10 +135,10 @@ class single_flight:
         self.acquired = False
 
     def __enter__(self):
-        if frappe.cache().get_value(self.key):
-            return self
-        frappe.cache().set_value(self.key, 1, expires_in_sec=self.seconds)
-        self.acquired = True
+        # Redis decides, in one step. Reading the key and then writing it
+        # lets two workers both find it free.
+        cache = frappe.cache()
+        self.acquired = bool(cache.set(cache.make_key(self.key), 1, nx=True, ex=self.seconds))
         return self
 
     def __exit__(self, *exc):
@@ -93,7 +161,6 @@ class single_flight:
 # polling worker at once. That is the only thing that closes the window;
 # every database check, however well written, cannot see uncommitted rows.
 PUSHED_TTL = 7 * 24 * 3600      # long enough to outlive any scan window
-SENDING_TTL = 30 * 60           # a push that takes longer has failed
 
 
 def _pushed_key(endpoint, docentry):
@@ -111,9 +178,18 @@ def note_sending(reference):
     there is a moment when the pull can see it and we do not yet know its
     DocEntry. The claim is keyed by the ERPNext name, which is what the
     push puts in NumAtCard, so the pull can match on that instead.
+
+    It stands until the outcome is known (note_settled). One still standing
+    when the document comes up again means the worker went down in between,
+    or that the database made Frappe run the job a second time.
     """
     if reference:
-        frappe.cache().set_value(_sending_key(reference), 1, expires_in_sec=SENDING_TTL)
+        frappe.cache().set_value(_sending_key(reference), 1, expires_in_sec=PUSHED_TTL)
+
+
+def note_settled(reference):
+    """The send that was claimed has an outcome: refused, or in SAP and saved here."""
+    frappe.cache().delete_value(_sending_key(reference))
 
 
 def note_pushed(endpoint, docentry, reference=None):
@@ -130,9 +206,16 @@ def pushed_from_here(endpoint, docentry=None, reference=None):
     the database is the durable answer and this is the one that works
     before the commit.
     """
-    if docentry is not None and frappe.cache().get_value(_pushed_key(endpoint, docentry)):
+    # expires=True: without it a "no" is remembered for the rest of this job,
+    # which is exactly when the other worker writes its "yes".
+    if docentry is not None and frappe.cache().get_value(_pushed_key(endpoint, docentry), expires=True):
         return True
-    return bool(reference and frappe.cache().get_value(_sending_key(reference)))
+    return sending_started(reference)
+
+
+def sending_started(reference):
+    """Whether a send of this document was begun and its outcome never recorded."""
+    return bool(reference and frappe.cache().get_value(_sending_key(reference), expires=True))
 
 
 def log_sap(direction, status, endpoint, reference_doctype=None,
@@ -153,6 +236,19 @@ def log_sap(direction, status, endpoint, reference_doctype=None,
         frappe.log_error(frappe.get_traceback(), "SAP Integration Log write failed")
 
 
+def _never_sent(error):
+    """Whether a failed request certainly never reached SAP.
+
+    A connection that could not be opened sent nothing. One that dropped, or
+    timed out waiting for the reply, may have delivered the document first.
+    An SSL error can be either: the greeting failed, or the reply was damaged.
+    """
+    if isinstance(error, (requests.exceptions.ConnectTimeout, requests.exceptions.ProxyError)):
+        return True
+    cause = error.args[0] if error.args else None
+    return isinstance(getattr(cause, "reason", None), urllib3.exceptions.NewConnectionError)
+
+
 class SAPClient:
     def __init__(self, settings=None):
         self.settings = settings or get_settings()
@@ -163,16 +259,19 @@ class SAPClient:
     # ------------------------------------------------------------ session
     def login(self):
         password = self.settings.get_password("password", raise_exception=False) or ""
-        resp = requests.post(
-            f"{self.base_url}/Login",
-            json={
-                "CompanyDB": self.settings.company_db,
-                "UserName": self.settings.username,
-                "Password": password,
-            },
-            verify=False,
-            timeout=30,
-        )
+        try:
+            resp = requests.post(
+                f"{self.base_url}/Login",
+                json={
+                    "CompanyDB": self.settings.company_db,
+                    "UserName": self.settings.username,
+                    "Password": password,
+                },
+                verify=False,
+                timeout=30,
+            )
+        except requests.exceptions.RequestException as e:
+            raise SAPError(f"SAP Login failed: no answer from SAP ({str(e)[:300]})") from e
         if resp.status_code != 200:
             raise SAPError(f"SAP Login failed ({resp.status_code}): {resp.text[:500]}")
         cookies = resp.cookies.get_dict()
@@ -189,28 +288,50 @@ class SAPClient:
         return self.login()
 
     # ------------------------------------------------------------ requests
-    def request(self, method, endpoint, payload=None, params=None, _retry=True):
-        url = endpoint if endpoint.startswith("http") else f"{self.base_url}/{endpoint.lstrip('/')}"
-        resp = requests.request(
-            method, url,
-            json=payload,
-            params=params,
-            cookies=self._cookies(),
-            headers={"Prefer": "odata.maxpagesize=500"},
-            verify=False,
-            # pushes run inside the user's submit — fail fast rather than
-            # hold the form open on an unreachable SAP. Failures are
-            # retryable, so a short timeout costs nothing.
-            timeout=25,
-        )
+    def request(self, method, endpoint, payload=None, params=None, _retry=True, timeout=25):
+        # SAP's link to the next page is a whole path on some versions
+        # ("/b1s/v1/Items?$skip=20") and a bare one on others.
+        url = urljoin(f"{self.base_url}/", endpoint)
+        # Outside the try: failing to sign in means the document never left.
+        cookies = self._cookies()
+        try:
+            resp = requests.request(
+                method, url,
+                json=payload,
+                params=params,
+                cookies=cookies,
+                headers={"Prefer": "odata.maxpagesize=500"},
+                verify=False,
+                # An unreachable SAP should fail quickly. Failures are sent
+                # again later, so a short timeout costs nothing.
+                timeout=timeout,
+            )
+        except requests.exceptions.RequestException as e:
+            message = f"{method} {endpoint} failed: no answer from SAP ({str(e)[:300]})"
+            if method != "GET" and not _never_sent(e):
+                raise SAPUnsure(message) from e
+            raise SAPError(message) from e
         if resp.status_code == 401 and _retry:
             self.login()
-            return self.request(method, endpoint, payload=payload, params=params, _retry=False)
+            return self.request(method, endpoint, payload=payload, params=params,
+                                _retry=False, timeout=timeout)
         if resp.status_code >= 400:
-            raise SAPError(f"{method} {endpoint} failed ({resp.status_code}): {resp.text[:1000]}")
+            message = f"{method} {endpoint} failed ({resp.status_code}): {resp.text[:1000]}"
+            # 4xx is SAP saying no. 5xx is a server or proxy falling over,
+            # possibly after the document was saved.
+            refused = resp.status_code < 500
+            error = (SAPError if refused or method == "GET" else SAPUnsure)(message)
+            error.refused = refused
+            raise error
         if resp.status_code == 204 or not resp.content:
             return {}
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError as e:
+            # Accepted, but something on the way put its own page in place of
+            # SAP's answer.
+            message = f"{method} {endpoint}: SAP's answer could not be read ({resp.text[:300]})"
+            raise (SAPError if method == "GET" else SAPUnsure)(message) from e
 
     def get(self, endpoint, params=None):
         return self.request("GET", endpoint, params=params)
@@ -218,9 +339,17 @@ class SAPClient:
     def post(self, endpoint, payload):
         return self.request("POST", endpoint, payload=payload)
 
-    def get_all(self, endpoint, params=None, max_pages=100):
+    def cancel(self, endpoint, docentry):
+        """Cancel one document in SAP, the way its Cancel menu does."""
+        return self.request("POST", f"{endpoint}({cint(docentry)})/Cancel")
+
+    def get_all(self, endpoint, params=None, max_pages=2000):
         """GET with odata paging — follows odata.nextLink and returns the
-        combined ``value`` list."""
+        combined ``value`` list, never more than a ``$top`` that was asked for.
+
+        All of it or an error: what is missing from a list cut short would be
+        taken for something SAP no longer has."""
+        wanted = cint((params or {}).get("$top"))
         result = self.get(endpoint, params=params)
         rows = list(result.get("value", []))
         pages = 0
@@ -230,11 +359,17 @@ class SAPClient:
             # uses "@odata.nextLink"
             return res.get("odata.nextLink") or res.get("@odata.nextLink")
 
-        while _next(result) and pages < max_pages:
+        while _next(result) and pages < max_pages and not (wanted and len(rows) >= wanted):
             result = self.get(_next(result))
             rows.extend(result.get("value", []))
             pages += 1
-        return rows
+        if _next(result) and not (wanted and len(rows) >= wanted):
+            raise SAPError(f"{endpoint}: more than {len(rows)} rows, and still not the end of the list")
+        return rows[:wanted] if wanted else rows
+
+    def ping(self):
+        """Raise unless SAP is answering. One small read."""
+        self.request("GET", "Currencies", params={"$select": "Code", "$top": 1}, timeout=10)
 
     def entity_sets(self):
         """EntitySet names this Service Layer install actually exposes.

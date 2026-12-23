@@ -12,8 +12,8 @@ frappe.ui.form.on("SAP Integration Log", {
 			);
 		}
 
-		// Only a failure tied to a real document can be resent.
-		if (frm.doc.status !== "Failed" || !doctype || !name) return;
+		// Only a failed push tied to a real document can be sent again.
+		if (frm.doc.direction !== "Push" || frm.doc.status !== "Failed" || !doctype || !name) return;
 
 		frm.add_custom_button(__("Resend to SAP"), () => {
 			frappe.call({

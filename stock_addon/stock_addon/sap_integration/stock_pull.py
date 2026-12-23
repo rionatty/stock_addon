@@ -4,51 +4,57 @@
 """SAP B1 → ERPNext van stock pull.
 
 Watches SAP Inventory Transfers (the warehouse team executing the van
-request in SAP). Any new transfer whose target line-warehouse is mapped
-as a VAN warehouse is mirrored into ERPNext as a submitted Stock Entry,
-so the Sales Pro app immediately sees the van's stock.
+request in SAP). Any transfer that moves stock into or out of a warehouse
+mapped as a VAN is mirrored into ERPNext as a submitted Stock Entry, so the
+Sales Pro app shows what is really on the van.
 
-Modes (SAP Integration Settings → Receipt Mode):
-  - "Material Receipt"  (default): stock appears directly in the van
-    warehouse — works regardless of ERPNext stock levels elsewhere.
-  - "Material Transfer": moves stock from the mapped source warehouse —
-    keeps ERPNext's main-warehouse balance in step, but requires that
-    stock to exist in ERPNext.
+What the Stock Entry is depends on the direction, and on Receipt Mode in
+SAP Integration Settings:
 
-Finding the transfers, first route that works:
-  1. The integration number (e.g. U_IntegrationNumber) — every transfer
-     request pushed from here carries its ERPNext name, and SAP copies
-     that onto the posted transfer, so this matches exactly the transfers
-     that originated here. Needs the user field on BOTH documents in SAP.
-  2. The van flag (e.g. U_VanRequest) — only usable if that field exists
-     on the posted transfer too, which on many installs it does not.
-  3. A bounded scan of recent transfers above a fixed floor, keeping
-     anything bound for a van warehouse.
+                     Material Receipt (default)   Material Transfer
+    onto a van       Material Receipt             Material Transfer
+    off a van        Material Issue               Material Transfer
+    van to van       Material Transfer            Material Transfer
 
-No DocEntry ever has to be typed in, and the floor does not advance, so a
-transfer passed over on one run is still reachable on the next.
+  - "Material Receipt": only van stock is kept in ERPNext. Stock appears on
+    the van and leaves it again, whatever the levels elsewhere.
+  - "Material Transfer": the main warehouse is kept in step too, but that
+    stock has to exist in ERPNext.
 
-'Check SAP User Fields' on the settings screen reports which of those
-fields SAP actually has, on each document — the silent half-configuration
-(field on the request but not the transfer) is otherwise invisible.
+Finding new transfers, retrying the ones that fail and importing each one
+whole is shared with the other streams (pulling.py). A pulled transfer
+stamps its SAP DocEntry on the Stock Entry (custom_sap_docentry, unique), so
+it is mirrored exactly once however it was found.
 
-De-duplication is the same either way: each pulled transfer stamps its
-SAP DocEntry on the Stock Entry (custom_sap_docentry, unique), so a
-transfer is mirrored exactly once however it was found.
+The integration number is what ties a transfer to the request it came from.
+SAP copies it from the request when the same user field exists on both;
+'Check SAP User Fields' on the settings screen says whether it does.
 """
-
-import time
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, nowdate
+from frappe.utils import cint, flt, getdate, nowdate
 
 from stock_addon.stock_addon.sap_integration.connection import (
     SAPClient,
     get_settings,
     integration_enabled,
     log_sap,
+    odata_text,
+    single_flight,
 )
+from stock_addon.stock_addon.sap_integration.pulling import (
+    NOTHING_YET,
+    Skip,
+    get_mark,
+    newest_docentry,
+    poll,
+    scan,
+    set_mark,
+)
+
+MARK = "last_transfer_checked"       # how far the live sync has got
+FLOOR = "last_transfer_docentry"     # what the button does not reach below
 
 
 # The posted stock transfer (OWTR) is "StockTransfers" on most B1
@@ -86,112 +92,254 @@ def _transfer_entity(client):
     return None
 
 
-def _ensure_batch(item_code, batch_number):
-    """Return the ERPNext Batch name for a SAP batch number, creating it
-    if needed."""
-    existing = frappe.db.get_value("Batch", {"batch_id": batch_number, "item": item_code}, "name")
+# --------------------------------------------------------------- batches
+def _ensure_batch(item_code, sap_batch, client):
+    """The ERPNext Batch for a SAP one, created if needed, with its dates.
+
+    The app sells the batch that expires first. A batch without an expiry
+    date is one it cannot place in that order.
+
+    A batch number belongs to one item in SAP, and to one batch of any item
+    in ERPNext. Where two items share a number — the day they were made, say
+    — the second gets its item code behind it here, and keeps SAP's number in
+    custom_sap_batch_number for the way back.
+    """
+    number = sap_batch.get("BatchNumber")
+    known = ["name", "expiry_date"]
+    existing = (
+        frappe.db.get_value("Batch", {"custom_sap_batch_number": number, "item": item_code}, known, as_dict=True)
+        or frappe.db.get_value("Batch", {"batch_id": number, "item": item_code}, known, as_dict=True))
+    if existing and existing.expiry_date:
+        return existing.name
+
+    expiry, made = _batch_dates(item_code, sap_batch, client)
     if existing:
-        return existing
+        if expiry:
+            frappe.db.set_value("Batch", existing.name, "expiry_date", expiry, update_modified=False)
+        return existing.name
+
+    taken = frappe.db.exists("Batch", number)
     batch = frappe.get_doc({
         "doctype": "Batch",
         "item": item_code,
-        "batch_id": batch_number,
+        "batch_id": f"{number}-{item_code}" if taken else number,
+        "custom_sap_batch_number": number if taken else None,
+        "expiry_date": expiry,
     })
+    if made:
+        batch.manufacturing_date = made
     batch.insert(ignore_permissions=True)
     return batch.name
 
 
-def _make_stock_entry(transfer, van_lines, code_to_erp, settings):
-    mode = settings.receipt_mode or "Material Receipt"
-    se = frappe.new_doc("Stock Entry")
-    se.stock_entry_type = mode
-    se.purpose = mode
-    se.posting_date = str(transfer.get("DocDate") or nowdate())[:10]
-    se.set_posting_time = 1
-    se.custom_sap_docentry = str(transfer["DocEntry"])
+def _batch_dates(item_code, sap_batch, client):
+    """(expiry, manufacturing) of a batch.
 
-    # Show where this came from. The integration number is the ERPNext
-    # request that started it, so the round trip is legible from here
-    # rather than only inside SAP.
-    reference_udf = (settings.get("integration_number_udf") or "").strip()
-    origin = (transfer.get(reference_udf) or "").strip() if reference_udf else ""
-    se.remarks = _("SAP transfer #{0}{1}").format(
-        transfer.get("DocNum") or transfer.get("DocEntry"),
-        _(" — from {0}").format(origin) if origin else "",
-    )
+    A transfer usually names its batches without their dates: SAP keeps
+    those on the batch itself, filled in when the goods were received.
+    """
+    expiry, made = _date(sap_batch.get("ExpiryDate")), _date(sap_batch.get("ManufacturingDate"))
+    if not expiry:
+        rows = client.get("BatchNumberDetails", params={
+            "$select": "ItemCode,Batch,ExpirationDate,ManufacturingDate",
+            "$filter": (f"ItemCode eq {odata_text(item_code)} and "
+                        f"Batch eq {odata_text(sap_batch.get('BatchNumber'))}"),
+            "$top": 1,
+        }).get("value") or []
+        if rows:
+            expiry = _date(rows[0].get("ExpirationDate"))
+            made = made or _date(rows[0].get("ManufacturingDate"))
+    return expiry, made
 
-    for line in van_lines:
-        item_code = line.get("ItemCode")
-        if not frappe.db.exists("Item", item_code):
-            raise frappe.ValidationError(
-                f"Item {item_code} from SAP transfer {transfer['DocNum']} does not "
-                "exist in ERPNext — run 'Sync Items' first."
-            )
-        target_wh = code_to_erp[line["WarehouseCode"]]
-        source_wh = None
-        if mode == "Material Transfer":
-            source_wh = code_to_erp.get(line.get("FromWarehouseCode")) or settings.default_source_warehouse
-            if not source_wh:
-                raise frappe.ValidationError(
-                    f"SAP transfer {transfer['DocNum']}: no ERPNext source warehouse "
-                    f"mapped for SAP warehouse '{line.get('FromWarehouseCode')}' and no "
-                    "Default Source Warehouse set in SAP Integration Settings."
-                )
 
-        stock_uom = frappe.db.get_value("Item", item_code, "stock_uom")
-        batches = line.get("BatchNumbers") or []
-        # one row per batch (or a single row when the item is unbatched)
-        portions = (
-            [(b.get("BatchNumber"), flt(b.get("Quantity"))) for b in batches]
-            or [(None, flt(line.get("Quantity")))]
+def _date(value):
+    return getdate(str(value)[:10]) if value else None
+
+
+def fill_batch_dates():
+    """Give the batches already here the expiry date SAP has for them.
+
+    Daily. Returns how many were filled in."""
+    if not integration_enabled("pull_van_transfers"):
+        return 0
+    waiting = frappe.get_all(
+        "Batch", filters={"expiry_date": ("is", "not set"), "disabled": 0},
+        fields=["name", "batch_id", "custom_sap_batch_number", "item"],
+        order_by="creation desc", limit=2000)
+    filled, client = 0, SAPClient()
+    for start in range(0, len(waiting), 20):
+        chunk = {(batch.item, batch.custom_sap_batch_number or batch.batch_id): batch.name
+                 for batch in waiting[start:start + 20]}
+        numbers = " or ".join(f"Batch eq {odata_text(number)}" for _item, number in chunk)
+        for row in client.get_all("BatchNumberDetails", params={
+                "$select": "ItemCode,Batch,ExpirationDate", "$filter": numbers}):
+            name = chunk.get((row.get("ItemCode"), row.get("Batch")))
+            expiry = _date(row.get("ExpirationDate"))
+            if name and expiry:
+                frappe.db.set_value("Batch", name, "expiry_date", expiry, update_modified=False)
+                filled += 1
+    if filled:
+        log_sap("Pull", "Success", "BatchNumberDetails",
+                message=f"{filled} batches given the expiry date SAP has for them")
+        frappe.db.commit()
+    return filled
+
+
+# --------------------------------------------------------- one transfer
+RECEIPT, ISSUE, TRANSFER = "Material Receipt", "Material Issue", "Material Transfer"
+
+
+class _Transfers:
+    """Turns SAP transfers into Stock Entries, with the settings read once."""
+
+    def __init__(self, client, settings):
+        self.client = client
+        self.mode = settings.receipt_mode or RECEIPT
+        self.default_source = settings.get("default_source_warehouse")
+        self.reference_udf = (settings.get("integration_number_udf") or "").strip()
+        mappings = settings.warehouse_mappings or []
+        self.warehouses = {m.sap_warehouse_code: m.erpnext_warehouse for m in mappings}
+        self.vans = {m.sap_warehouse_code for m in mappings if cint(m.is_van_warehouse)}
+
+    def import_one(self, transfer):
+        """One SAP transfer, as far as it moves stock onto or off a van."""
+        movements = {}
+        for line in transfer.get("StockTransferLines") or []:
+            movement = self._movement(line, transfer)
+            if movement:
+                movements.setdefault(movement, []).append(line)
+        if not movements:
+            raise Skip(_("does not touch a van"))
+
+        docentry = str(cint(transfer.get("DocEntry")))
+        if frappe.db.exists("Stock Entry", {"custom_sap_docentry": docentry}):
+            raise Skip(_("already here"))
+        by_hand = self._moved_by_hand(transfer)
+        if by_hand:
+            raise Skip(_("already moved here by {0}").format(by_hand))
+
+        names = [
+            self._stock_entry(transfer, movement, movements[movement],
+                              # unique per entry, and the first is the plain number
+                              docentry if number == 0 else f"{docentry}-{number + 1}")
+            for number, movement in enumerate(sorted(movements))
+        ]
+        return "Stock Entry", names[0]
+
+    def _movement(self, line, transfer):
+        source = line.get("FromWarehouseCode") or transfer.get("FromWarehouse")
+        target = line.get("WarehouseCode") or transfer.get("ToWarehouse")
+        onto, off = target in self.vans, source in self.vans
+        if not (onto or off) or source == target:
+            return None
+        if self.mode == TRANSFER or (onto and off):
+            return TRANSFER
+        return RECEIPT if onto else ISSUE
+
+    def _origin(self, transfer):
+        """The ERPNext request a transfer was made from, when SAP carried it."""
+        return (transfer.get(self.reference_udf) or "").strip() if self.reference_udf else ""
+
+    def _moved_by_hand(self, transfer):
+        """A Stock Entry somebody made here against the same request. The
+        goods have moved once; moving them again would double it."""
+        origin = self._origin(transfer)
+        if not origin:
+            return None
+        return frappe.db.get_value(
+            "Stock Entry Detail", {"material_request": origin, "docstatus": 1}, "parent")
+
+    def _warehouse(self, code, transfer, side):
+        warehouse = self.warehouses.get(code) or self.default_source
+        if not warehouse:
+            raise ValueError(
+                f"transfer {transfer.get('DocNum')}: no ERPNext {side} warehouse is mapped for "
+                f"SAP warehouse '{code}', and no Default Source Warehouse is set in SAP "
+                "Integration Settings")
+        return warehouse
+
+    def _stock_entry(self, transfer, movement, lines, docentry):
+        entry = frappe.new_doc("Stock Entry")
+        entry.stock_entry_type = movement
+        entry.purpose = movement
+        entry.posting_date = str(transfer.get("DocDate") or nowdate())[:10]
+        entry.set_posting_time = 1
+        entry.custom_sap_docentry = docentry
+        # Show where this came from, so the round trip is legible from here
+        # rather than only inside SAP.
+        origin = self._origin(transfer)
+        entry.remarks = _("SAP transfer #{0}{1}").format(
+            transfer.get("DocNum") or transfer.get("DocEntry"),
+            _(" — from {0}").format(origin) if origin else "",
         )
-        for batch_number, qty in portions:
+
+        for line in lines:
+            self._add_line(entry, movement, line, transfer)
+        if not entry.get("items"):
+            raise ValueError(f"transfer {transfer.get('DocNum')} has no quantities")
+
+        entry.flags.ignore_permissions = True
+        entry.insert(ignore_permissions=True)
+        entry.submit()
+        return entry.name
+
+    def _add_line(self, entry, movement, line, transfer):
+        item_code = line.get("ItemCode")
+        stock_uom = frappe.db.get_value("Item", item_code, "stock_uom")
+        if not stock_uom:
+            raise ValueError(f"item {item_code} on transfer {transfer.get('DocNum')} is not in "
+                             "ERPNext — run 'Sync Items' first")
+
+        source = target = None
+        if movement != RECEIPT:
+            source = self._warehouse(line.get("FromWarehouseCode") or transfer.get("FromWarehouse"),
+                                     transfer, "source")
+        if movement != ISSUE:
+            target = self._warehouse(line.get("WarehouseCode") or transfer.get("ToWarehouse"),
+                                     transfer, "target")
+
+        # Everything here is counted in the stock unit; so are SAP's batches.
+        quantity = flt(line.get("InventoryQuantity")) or flt(line.get("Quantity"))
+        batches = line.get("BatchNumbers") or []
+        # one row per batch, or a single row when the item has none
+        for batch, qty in [(b, flt(b.get("Quantity"))) for b in batches] or [(None, quantity)]:
             if not qty:
                 continue
-            row = se.append("items", {
+            row = entry.append("items", {
                 "item_code": item_code,
                 "qty": qty,
                 "transfer_qty": qty,
                 "uom": stock_uom,
                 "stock_uom": stock_uom,
                 "conversion_factor": 1,
-                "t_warehouse": target_wh,
-                "s_warehouse": source_wh,
+                "s_warehouse": source,
+                "t_warehouse": target,
                 "allow_zero_valuation_rate": 1,
             })
-            if batch_number:
-                row.batch_no = _ensure_batch(item_code, batch_number)
+            if batch:
+                row.batch_no = _ensure_batch(item_code, batch, self.client)
                 if row.meta.get_field("use_serial_batch_fields"):
                     row.use_serial_batch_fields = 1
 
-    se.flags.ignore_permissions = True
-    se.insert(ignore_permissions=True)
-    se.submit()
-    return se
 
-
+# ---------------------------------------------------------------- pulling
 def pull_van_transfers(triggered_by="manual"):
-    """Pull new SAP Inventory Transfers into mapped van warehouses.
-    Returns a human-readable summary. Every manual run writes a summary
-    row to the SAP Integration Log (scheduled runs only log when they
-    actually pulled or failed something, to keep the log readable)."""
+    """Bring in the SAP transfers that touch a van. Returns a sentence.
+
+    By hand it looks back over SAP's recent transfers and tries again
+    whatever failed; on the timer it asks only for what is new."""
     if not integration_enabled("pull_van_transfers"):
         return _("Van transfer pull is disabled in SAP Integration Settings.")
 
     settings = get_settings()
-    mappings = settings.warehouse_mappings or []
-    van_codes = {m.sap_warehouse_code for m in mappings if cint(m.is_van_warehouse)}
-    code_to_erp = {m.sap_warehouse_code: m.erpnext_warehouse for m in mappings}
-    if not van_codes:
+    if not any(cint(m.is_van_warehouse) for m in settings.warehouse_mappings or []):
         return _("No van warehouses mapped — tick 'Is Van Warehouse' on at least one mapping row.")
 
-    # single-flight lock: the per-minute cron, the manual button and any
-    # on-demand call from the app must not process the same window at once
-    if frappe.cache().get_value("sap_van_pull_running"):
-        return _("A van stock pull is already running — try again in a minute.")
-    frappe.cache().set_value("sap_van_pull_running", 1, expires_in_sec=90)
-
-    try:
+    # The timer, the button and the app must not work through the same
+    # transfers at once.
+    with single_flight("pull:transfers", seconds=300) as lock:
+        if not lock.acquired:
+            return _("A van stock pull is already running — try again in a minute.")
         client = SAPClient(settings)
         entity = _transfer_entity(client)
         if not entity:
@@ -199,140 +347,39 @@ def pull_van_transfers(triggered_by="manual"):
                         "run 'Discover SAP Entities' to see what it exposes.")
             log_sap("Pull", "Failed", "InventoryTransfers", message=message)
             return message
-        # a fixed go-live floor, never advanced — see the note below
-        floor = cint(settings.last_transfer_docentry)
 
-        # How the transfers to consider are chosen.
-        #
-        # 1. By the van flag, when SAP actually exposes it on this entity.
-        #    A UDF added only to the transfer REQUEST (OWTQ) does not exist
-        #    on the posted transfer (OWTR); SAP answers 400/201 and we fall
-        #    through. That failure is remembered briefly so a per-15s poll
-        #    does not re-ask — and re-log — a question already answered.
-        #
-        # 2. Otherwise scan the most recent transfers and let the van
-        #    warehouse decide. No date filter (its syntax differs between
-        #    b1s/v1 and v2) and, crucially, no ADVANCING watermark: the
-        #    stored DocEntry is a fixed go-live floor, so a transfer that
-        #    is not pulled on one run can still be pulled on the next.
-        #    Already-pulled ones are excluded by their unique DocEntry.
-        by_flag = False
-        matched_on = None
-        transfers = None
+        _continue_from_before()
+        handle = _Transfers(client, settings).import_one
+        created = poll(entity, MARK, handle, client)
+        if not get_mark(FLOOR):
+            set_mark(FLOOR, get_mark(MARK))
+        if triggered_by == "manual":
+            return scan(entity, handle, client, above=get_mark(FLOOR))
+        return _("{0} new van transfers").format(created)
 
-        # 0. Preferred: the integration number. Every transfer request
-        #    pushed from here carries the ERPNext document name, and SAP
-        #    copies it onto the Stock Transfer — so this finds precisely
-        #    the transfers that originated here, whatever their DocEntry.
-        reference_udf = (settings.get("integration_number_udf") or "").strip()
-        reference_dead_key = f"sap_ref_udf_unusable:{entity}:{reference_udf}"
-        if reference_udf and not frappe.cache().get_value(reference_dead_key):
-            try:
-                transfers = client.get_all(entity, params={
-                    "$filter": f"{reference_udf} ne ''",
-                    "$orderby": "DocEntry asc",
-                })
-                by_flag = True
-                matched_on = _("matched by integration number")
-            except Exception as e:
-                frappe.cache().set_value(reference_dead_key, 1, expires_in_sec=600)
-                log_sap("Pull", "Failed", entity, message=(
-                    f"Integration number field '{reference_udf}' does not exist on {entity} "
-                    f"({str(e)[:200]}). Add the same user field to the Stock Transfer in SAP "
-                    "so it copies over from the request, or clear it in SAP Integration "
-                    "Settings. Falling back — van stock still syncs."))
 
-        udf = (settings.get("van_request_udf") or "").strip()
-        udf_value = (settings.get("van_request_udf_value") or "Yes").strip()
-        udf_dead_key = f"sap_van_udf_unusable:{entity}:{udf}"
+def _continue_from_before():
+    """On a site that has been pulling already: carry on after the last
+    transfer it brought in.
 
-        if not by_flag and udf and not frappe.cache().get_value(udf_dead_key):
-            try:
-                transfers = client.get_all(entity, params={
-                    "$filter": "{0} eq '{1}'".format(udf, udf_value.replace("'", "''")),
-                    "$orderby": "DocEntry asc",
-                })
-                by_flag = True
-                matched_on = _("matched by van flag")
-            except Exception as e:
-                frappe.cache().set_value(udf_dead_key, 1, expires_in_sec=600)
-                log_sap("Pull", "Failed", entity, message=(
-                    f"Van flag '{udf}' does not exist on {entity} ({str(e)[:200]}). "
-                    "Add the same user field to the Stock Transfer in SAP (it is "
-                    "currently only on the transfer request), or clear the field in "
-                    "SAP Integration Settings. Scanning recent transfers instead — "
-                    "van stock still syncs."))
-
-        if not by_flag:
-            if not floor:
-                # First run: remember where SAP was, so enabling the
-                # integration never replays the whole transfer history.
-                newest = client.get(entity, params={
-                    "$select": "DocEntry", "$orderby": "DocEntry desc", "$top": 1,
-                }).get("value") or []
-                floor = cint(newest[0]["DocEntry"]) if newest else 0
-                frappe.db.set_single_value(
-                    "SAP Integration Settings", "last_transfer_docentry", floor)
-                frappe.db.commit()
-                message = _(
-                    "Starting point set at SAP transfer DocEntry {0} — transfers posted "
-                    "from now on are pulled automatically."
-                ).format(floor)
-                log_sap("Pull", "Success", entity, message=message)
-                return message
-
-            scan = cint(settings.get("pull_scan_limit")) or 100
-            recent = client.get_all(entity, params={
-                "$orderby": "DocEntry desc",
-                "$top": max(10, min(500, scan)),
-            })
-            # oldest first, and never anything from before go-live
-            transfers = sorted(
-                (t for t in recent if cint(t.get("DocEntry")) > floor),
-                key=lambda t: cint(t.get("DocEntry")),
-            )
-
-        pulled = skipped = failed = 0
-        for transfer in transfers:
-            entry = cint(transfer.get("DocEntry"))
-            van_lines = [
-                l for l in (transfer.get("StockTransferLines") or [])
-                if l.get("WarehouseCode") in van_codes
-            ]
-            if not van_lines or frappe.db.exists(
-                "Stock Entry", {"custom_sap_docentry": str(entry)}
-            ):
-                skipped += 1
-                continue
-            try:
-                se = _make_stock_entry(transfer, van_lines, code_to_erp, settings)
-                log_sap("Pull", "Success", entity, "Stock Entry", se.name,
-                        entry, f"SAP transfer #{transfer.get('DocNum')} → {se.name}")
-                pulled += 1
-                frappe.db.commit()
-            except Exception:
-                frappe.db.rollback()
-                log_sap("Pull", "Failed", entity, "Stock Entry", None,
-                        entry, frappe.get_traceback()[-2000:])
-                failed += 1
-                frappe.db.commit()
-                # nothing to advance: the next run re-examines this transfer
-                # and retries it once the cause is fixed
-
-        how = matched_on or _("scanning recent transfers")
-        summary = _("Van stock pull ({4}): {0} pulled, {1} skipped, {2} failed "
-                    "(checked {3} SAP transfers)").format(
-            pulled, skipped, failed, len(transfers), how
-        )
-        # manual runs always leave a visible trace; the scheduled and
-        # on-demand runs only log when something actually happened, or the
-        # log would gain a row every minute
-        if triggered_by == "manual" or pulled or failed:
-            log_sap("Pull", "Failed" if failed else "Success",
-                    entity, message=summary)
-        return summary
-    finally:
-        frappe.cache().delete_value("sap_van_pull_running")
+    What came before that is left as it is, by the button too. Returns off
+    the vans were not mirrored then, and people have corrected the stock
+    here in their own way since; replaying them would correct it twice.
+    "Pull From DocEntry" goes back for them when somebody asks.
+    """
+    if get_mark(MARK):
+        return
+    last = frappe.db.sql(
+        """
+        SELECT MAX(CAST(custom_sap_docentry AS UNSIGNED)) FROM `tabStock Entry`
+        WHERE IFNULL(custom_sap_docentry, '') != ''
+        """)[0][0]
+    if last:
+        start = max(cint(last), get_mark(FLOOR))
+        set_mark(MARK, start)
+        set_mark(FLOOR, start)
+    elif get_mark(FLOOR):
+        set_mark(MARK, get_mark(FLOOR))
 
 
 @frappe.whitelist()
@@ -370,33 +417,32 @@ def preview_transfers(limit=10):
     if not entity:
         return _("No stock-transfer entity found on this SAP install.")
 
-    mappings = settings.warehouse_mappings or []
-    van_codes = {m.sap_warehouse_code for m in mappings if cint(m.is_van_warehouse)}
-    mark = cint(settings.last_transfer_docentry)
+    transfers = _Transfers(client, settings)
+    mark = get_mark(MARK) or get_mark(FLOOR)
 
     rows = client.get_all(entity, params={
         "$orderby": "DocEntry desc",
         "$top": cint(limit) or 10,
     })
 
-    reference_udf = (settings.get("integration_number_udf") or "").strip()
+    reference_udf = transfers.reference_udf
 
-    lines = [_("High-water mark is DocEntry {0} — only transfers above it are pulled.").format(mark), ""]
+    lines = [_("Checked up to DocEntry {0} — the live sync looks at what is above it.").format(mark), ""]
     for row in rows:
         entry = cint(row.get("DocEntry"))
-        targets = sorted({
-            (l.get("WarehouseCode") or "?")
+        routes = sorted({
+            f"{l.get('FromWarehouseCode') or row.get('FromWarehouse') or '?'} > {l.get('WarehouseCode') or '?'}"
             for l in (row.get("StockTransferLines") or [])
         })
-        into_van = any(t in van_codes for t in targets)
+        touches_van = any(transfers._movement(l, row) for l in (row.get("StockTransferLines") or []))
         already = frappe.db.exists("Stock Entry", {"custom_sap_docentry": str(entry)})
 
         if already:
             verdict = _("already pulled as {0}").format(already)
-        elif not into_van:
-            verdict = _("target not a van warehouse")
+        elif not touches_van:
+            verdict = _("does not touch a van")
         elif entry <= mark:
-            verdict = _("BELOW the mark — use 'Pull From DocEntry' with {0}").format(entry)
+            verdict = _("not here — use 'Pull From DocEntry' with {0}, or see the log for why it failed").format(entry)
         else:
             verdict = _("would be pulled")
         # Show whether SAP really carried the integration number across —
@@ -407,7 +453,7 @@ def preview_transfers(limit=10):
 
         lines.append(
             f"DocEntry {entry} (DocNum {row.get('DocNum')}) {str(row.get('DocDate'))[:10]} "
-            f"-> {', '.join(targets) or 'no lines'}{origin_note} : {verdict}"
+            f"{', '.join(routes) or 'no lines'}{origin_note} : {verdict}"
         )
 
     summary = "\n".join(lines)
@@ -485,25 +531,38 @@ def check_integration_fields():
 
 @frappe.whitelist()
 def pull_from_docentry(docentry):
-    """Re-pull starting at a specific SAP transfer.
+    """Bring in SAP transfers starting at a specific one.
 
-    The first pull baselines to SAP's newest transfer so history is not
-    replayed — which also means a transfer posted BEFORE that moment is
-    never seen. This rewinds the mark to just below the given DocEntry
-    and pulls, so a specific transfer (or a short run of them) can be
-    brought in deliberately.
+    The live sync starts from where it was switched on, so a transfer posted
+    BEFORE that moment is never seen. This goes back to the given DocEntry
+    and works forward from there.
 
-    Transfers already mirrored are skipped on their unique SAP DocEntry
-    stamp, so rewinding cannot double-create stock.
+    Transfers already here are skipped on their unique SAP DocEntry stamp,
+    so going back cannot double-create stock.
     """
     frappe.only_for(("System Manager", "Administrator"))
     docentry = cint(docentry)
     if docentry < 1:
         frappe.throw(_("Enter the SAP DocEntry of the transfer to pull from."))
-    frappe.db.set_single_value("SAP Integration Settings", "last_transfer_docentry", docentry - 1)
-    frappe.db.commit()
-    frappe.clear_cache(doctype="SAP Integration Settings")
-    return pull_van_transfers()
+
+    settings = get_settings()
+    client = SAPClient(settings)
+    entity = _transfer_entity(client)
+    if not entity:
+        frappe.throw(_("No stock-transfer entity found on this SAP install."))
+    with single_flight("pull:transfers", seconds=600) as lock:
+        if not lock.acquired:
+            frappe.throw(_("A van stock pull is running — try again in a minute."))
+        start = docentry - 1 or NOTHING_YET
+        set_mark(MARK, start)
+        set_mark(FLOOR, min(start, get_mark(FLOOR) or start))
+        handle = _Transfers(client, settings).import_one
+        newest, created = newest_docentry(client, entity), 0
+        for _page in range(20):
+            created += poll(entity, MARK, handle, client)
+            if get_mark(MARK) >= newest:
+                break
+    return _("{0} van transfers brought in, up to SAP DocEntry {1}.").format(created, get_mark(MARK))
 
 
 def scheduled_pull():

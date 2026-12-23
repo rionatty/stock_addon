@@ -21,13 +21,13 @@ frappe.query_reports["SAP Sync Monitor"] = {
 			fieldname: "transaction",
 			label: __("Transaction"),
 			fieldtype: "Select",
-			options: "\nSales Invoice\nCredit Note\nVan Stock Request\nIncoming Payment\nExpense Journal",
+			options: "\nSales Order\nSales Invoice\nCredit Note\nVan Stock Request\nIncoming Payment\nExpense Journal",
 		},
 		{
 			fieldname: "sap_status",
 			label: __("SAP Status"),
 			fieldtype: "Select",
-			options: "\nSynced\nFailed\nPending",
+			options: "\nNot Sent\nPending\nSynced\nFailed\nCheck in SAP\nCancel Failed\nCancelled in SAP",
 		},
 	],
 
@@ -58,10 +58,8 @@ frappe.query_reports["SAP Sync Monitor"] = {
 	formatter(value, row, column, data, default_formatter) {
 		value = default_formatter(value, row, column, data);
 		if (data && column.fieldname === "sap_status") {
-			const color =
-				data.sap_status === "Synced" ? "green" :
-				data.sap_status === "Failed" ? "red" : "orange";
-			value = `<span class="indicator-pill ${color}">${frappe.utils.escape_html(data.sap_status)}</span>`;
+			const color = { Synced: "green", Pending: "orange", "Not Sent": "gray" }[data.sap_status] || "red";
+			value = `<span class="indicator-pill ${color}">${frappe.utils.escape_html(__(data.sap_status))}</span>`;
 		}
 		return value;
 	},

@@ -13,6 +13,8 @@ so there is exactly ONE such job, and it drives every stream:
     invoices        SAP Invoices          -> Sales Invoice
     payments        SAP IncomingPayments  -> Payment Entry
 
+and, every five minutes, what SAP has cancelled or closed.
+
 Three things keep this from becoming a load problem.
 
   * One lock. A tick that overruns its minute cannot be joined by the
@@ -29,15 +31,15 @@ Three things keep this from becoming a load problem.
     Invoices and payments are accounting records; a minute is already
     far faster than anyone needs, and the interval is theirs to set.
 
-Master data — items, customers, pricing — deliberately stays hourly. It
-changes rarely and a full sweep is expensive; polling it on this loop
-would be exactly the overload this design exists to avoid.
+Master data — items, customers, pricing — has a job of its own
+(masters.scheduled_masters_sync): a full sweep takes longer than a moment,
+and on this loop it would hold up the vans.
 """
 
 import time
 
 import frappe
-
+from frappe import _
 from frappe.utils import cint
 
 from stock_addon.stock_addon.sap_integration.connection import (
@@ -121,6 +123,9 @@ def _run(label, poller, stopped):
     except Exception:
         stopped.add(label)
         trace = frappe.get_traceback()
+        # Each document is saved as it comes in. What is left is half of one,
+        # and the next stream's commit would keep it.
+        frappe.db.rollback()
         frappe.log_error(trace, f"SAP realtime sync: {label}")
         log_sap("Pull", "Failed", STREAM_ENDPOINT.get(label, label),
                 message=trace[-2000:])
@@ -135,10 +140,17 @@ def _poll_transfers():
 
 def _poll_documents():
     from stock_addon.stock_addon.sap_integration import document_pull
-    if integration_enabled("pull_sap_invoices"):
-        document_pull.poll_invoices()
-    if integration_enabled("pull_sap_payments"):
-        document_pull.poll_payments()
+    document_pull.poll_documents()
+    # After the invoices, never before: an order closed here cannot take one.
+    if integration_enabled("pull_cancellations") and _once_every("sap_cancellations", 300):
+        document_pull.cancel_what_sap_did()
+        document_pull.close_finished_orders()
+
+
+def _once_every(key, seconds):
+    """True once per period, across every worker."""
+    cache = frappe.cache()
+    return bool(cache.set(cache.make_key(f"sap_every:{key}"), 1, nx=True, ex=seconds))
 
 
 # ----------------------------------------------------------- diagnosis
@@ -231,6 +243,9 @@ def sync_health():
         (_("Pull van transfers"), "pull_van_transfers"),
         (_("Pull invoices raised in SAP"), "pull_sap_invoices"),
         (_("Pull payments taken in SAP"), "pull_sap_payments"),
+        (_("Cancel here what is cancelled in SAP"), "pull_cancellations"),
+        (_("Cancel in SAP what is cancelled here"), "push_cancellations"),
+        (_("Send again what failed"), "auto_resend"),
     ):
         lines.append("  {0}: {1}".format(label, _("ON") if cint(settings.get(field)) else _("off")))
     if not cint(settings.get("enabled")):
@@ -241,9 +256,9 @@ def sync_health():
 
     lines.append("")
     lines.append(_("POSITION IN SAP"))
-    lines.append(_("  Transfers from DocEntry: {0}").format(cint(settings.get("last_transfer_docentry"))))
-    lines.append(_("  Invoices live from DocEntry: {0}").format(cint(settings.get("last_invoice_docentry")) or _("not started")))
-    lines.append(_("  Payments live from DocEntry: {0}").format(cint(settings.get("last_payment_docentry")) or _("not started")))
+    lines.append(_("  Transfers checked up to DocEntry: {0}").format(cint(settings.get("last_transfer_checked")) or _("not started")))
+    lines.append(_("  Invoices checked up to DocEntry: {0}").format(cint(settings.get("last_invoice_docentry")) or _("not started")))
+    lines.append(_("  Payments checked up to DocEntry: {0}").format(cint(settings.get("last_payment_docentry")) or _("not started")))
 
     # 4. what SAP has actually been saying
     lines.append("")

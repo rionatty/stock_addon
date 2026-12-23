@@ -3,15 +3,33 @@
 
 """SAP Sync Monitor.
 
-One screen for the whole ERPNext → SAP pipeline: every pushable
-transaction (Sales Invoice / Credit Note, Van Stock Request, Incoming
-Payment, Field Expense) with its SAP status, DocNum and date — plus the
-'Send Pending to SAP' and 'Pull From SAP Now' actions in the report
-toolbar (see sap_sync_monitor.js).
+One screen for everything that goes to SAP or comes from it: where each
+order, invoice, credit note, van stock request, payment and expense stands,
+with its number in SAP — plus the 'Send Pending to SAP' and 'Pull From SAP
+Now' actions in the report toolbar (see sap_sync_monitor.js).
 """
 
 import frappe
 from frappe import _
+
+# Transaction, DocType, which of that doctype it means, its date, who it
+# concerns, its amount
+KINDS = (
+    ("Sales Order", "Sales Order", {}, "transaction_date", "customer", "grand_total"),
+    ("Sales Invoice", "Sales Invoice", {"is_return": 0}, "posting_date", "customer", "grand_total"),
+    ("Credit Note", "Sales Invoice", {"is_return": 1}, "posting_date", "customer", "grand_total"),
+    ("Van Stock Request", "Material Request", {"material_request_type": "Material Transfer"},
+     "transaction_date", "set_warehouse", None),
+    ("Incoming Payment", "Payment Entry", {"payment_type": "Receive", "party_type": "Customer"},
+     "posting_date", "party", "paid_amount"),
+    ("Expense Journal", "Field Expense", {"status": "Posted"}, "expense_date", "sales_person",
+     "total_amount"),
+)
+
+NOT_SENT = "Not Sent"
+COLOURS = {"Synced": "Green", "Failed": "Red", "Check in SAP": "Red", "Cancel Failed": "Red",
+           "Cancelled in SAP": "Red", "Pending": "Orange", NOT_SENT: "Grey", "Cancelled": "Grey"}
+HEX = {"Green": "#28a745", "Red": "#dc3545", "Orange": "#fd7e14", "Grey": "#adb5bd"}
 
 
 def execute(filters=None):
@@ -30,84 +48,34 @@ def get_columns():
          "options": "document_type", "width": 200},
         {"fieldname": "party", "label": _("Party"), "fieldtype": "Data", "width": 180},
         {"fieldname": "amount", "label": _("Amount"), "fieldtype": "Currency", "width": 130},
-        {"fieldname": "sap_status", "label": _("SAP Status"), "fieldtype": "Data", "width": 110},
+        {"fieldname": "sap_status", "label": _("SAP Status"), "fieldtype": "Data", "width": 130},
         {"fieldname": "sap_docnum", "label": _("SAP DocNum"), "fieldtype": "Data", "width": 100},
         {"fieldname": "sap_docentry", "label": _("SAP DocEntry"), "fieldtype": "Data", "width": 100},
     ]
 
 
-def _status(value):
-    return value or "Pending"
-
-
 def get_rows(filters):
     rows = []
-    date_between = ["between", [filters.get("from_date"), filters.get("to_date")]]
-
-    if not filters.get("transaction") or filters.transaction in ("Sales Invoice", "Credit Note"):
-        for d in frappe.get_all(
-            "Sales Invoice",
-            filters={"docstatus": 1, "posting_date": date_between},
-            fields=["name", "posting_date", "customer", "grand_total", "is_return",
-                    "custom_sap_sync_status", "custom_sap_docnum", "custom_sap_docentry"],
-        ):
-            kind = "Credit Note" if d.is_return else "Sales Invoice"
-            if filters.get("transaction") and filters.transaction != kind:
-                continue
-            rows.append({
-                "posting_date": d.posting_date, "kind": kind,
-                "document_type": "Sales Invoice", "document": d.name,
-                "party": d.customer, "amount": d.grand_total,
-                "sap_status": _status(d.custom_sap_sync_status),
-                "sap_docnum": d.custom_sap_docnum, "sap_docentry": d.custom_sap_docentry,
-            })
-
-    if not filters.get("transaction") or filters.transaction == "Van Stock Request":
-        for d in frappe.get_all(
-            "Material Request",
-            filters={"docstatus": 1, "material_request_type": "Material Transfer",
-                     "transaction_date": date_between},
-            fields=["name", "transaction_date", "set_warehouse",
-                    "custom_sap_sync_status", "custom_sap_docnum", "custom_sap_docentry"],
-        ):
-            rows.append({
-                "posting_date": d.transaction_date, "kind": "Van Stock Request",
-                "document_type": "Material Request", "document": d.name,
-                "party": d.set_warehouse, "amount": None,
-                "sap_status": _status(d.custom_sap_sync_status),
-                "sap_docnum": d.custom_sap_docnum, "sap_docentry": d.custom_sap_docentry,
-            })
-
-    if not filters.get("transaction") or filters.transaction == "Incoming Payment":
-        for d in frappe.get_all(
-            "Payment Entry",
-            filters={"docstatus": 1, "payment_type": "Receive", "party_type": "Customer",
-                     "posting_date": date_between},
-            fields=["name", "posting_date", "party", "paid_amount",
-                    "custom_sap_sync_status", "custom_sap_docnum", "custom_sap_docentry"],
-        ):
-            rows.append({
-                "posting_date": d.posting_date, "kind": "Incoming Payment",
-                "document_type": "Payment Entry", "document": d.name,
-                "party": d.party, "amount": d.paid_amount,
-                "sap_status": _status(d.custom_sap_sync_status),
-                "sap_docnum": d.custom_sap_docnum, "sap_docentry": d.custom_sap_docentry,
-            })
-
-    if not filters.get("transaction") or filters.transaction == "Expense Journal":
-        for d in frappe.get_all(
-            "Field Expense",
-            filters={"status": "Posted", "expense_date": date_between},
-            fields=["name", "expense_date", "sales_person", "total_amount",
-                    "custom_sap_sync_status", "custom_sap_docnum", "custom_sap_docentry"],
-        ):
-            rows.append({
-                "posting_date": d.expense_date, "kind": "Expense Journal",
-                "document_type": "Field Expense", "document": d.name,
-                "party": d.sales_person, "amount": d.total_amount,
-                "sap_status": _status(d.custom_sap_sync_status),
-                "sap_docnum": d.custom_sap_docnum, "sap_docentry": d.custom_sap_docentry,
-            })
+    for kind, doctype, which, date, party, amount in KINDS:
+        if filters.get("transaction") and filters.transaction != kind:
+            continue
+        wanted = dict(which, **{date: ["between", [filters.get("from_date"), filters.get("to_date")]]})
+        fields = ["name", date, party, "custom_sap_sync_status", "custom_sap_docnum",
+                  "custom_sap_docentry"] + ([amount] if amount else [])
+        if doctype == "Field Expense":              # not a submittable document
+            found = frappe.get_all(doctype, filters=wanted, fields=fields)
+        else:
+            found = frappe.get_all(doctype, filters=dict(wanted, docstatus=1), fields=fields)
+            # Cancelled here, and SAP has not followed yet or refused to
+            found += frappe.get_all(
+                doctype, fields=fields, filters=dict(
+                    wanted, docstatus=2, custom_sap_sync_status=["in", ["Cancel Failed", "Pending"]]))
+        rows += [{
+            "posting_date": d[date], "kind": kind, "document_type": doctype, "document": d.name,
+            "party": d[party], "amount": d[amount] if amount else None,
+            "sap_status": d.custom_sap_sync_status or NOT_SENT,
+            "sap_docnum": d.custom_sap_docnum, "sap_docentry": d.custom_sap_docentry,
+        } for d in found]
 
     if filters.get("sap_status"):
         rows = [r for r in rows if r["sap_status"] == filters.sap_status]
@@ -116,29 +84,32 @@ def get_rows(filters):
     return rows
 
 
-def get_chart(data):
+def _counts(data):
     counts = {}
-    for r in data:
-        counts[r["sap_status"]] = counts.get(r["sap_status"], 0) + 1
+    for row in data:
+        counts[row["sap_status"]] = counts.get(row["sap_status"], 0) + 1
+    # in the order of COLOURS, so the same status keeps its place
+    return {status: counts[status] for status in COLOURS if status in counts}
+
+
+def get_chart(data):
+    counts = _counts(data)
     if not counts:
         return None
-    labels = list(counts.keys())
     return {
-        "data": {"labels": labels,
-                 "datasets": [{"name": _("Documents"), "values": [counts[l] for l in labels]}]},
+        "data": {"labels": [_(status) for status in counts],
+                 "datasets": [{"name": _("Documents"), "values": list(counts.values())}]},
         "type": "donut",
         "height": 220,
-        "colors": ["#28a745" if l == "Synced" else "#dc3545" if l == "Failed" else "#fd7e14"
-                   for l in labels],
+        "colors": [HEX[COLOURS[status]] for status in counts],
     }
 
 
 def get_summary(data):
-    synced = sum(1 for r in data if r["sap_status"] == "Synced")
-    failed = sum(1 for r in data if r["sap_status"] == "Failed")
-    pending = sum(1 for r in data if r["sap_status"] == "Pending")
+    counts = _counts(data)
+    # The three that are always worth a glance, and any other there is.
     return [
-        {"value": synced, "label": _("Synced"), "datatype": "Int", "indicator": "Green"},
-        {"value": failed, "label": _("Failed"), "datatype": "Int", "indicator": "Red"},
-        {"value": pending, "label": _("Pending"), "datatype": "Int", "indicator": "Orange"},
+        {"value": counts.get(status, 0), "label": _(status), "datatype": "Int",
+         "indicator": COLOURS[status]}
+        for status in COLOURS if status in ("Synced", "Failed", "Pending") or status in counts
     ]

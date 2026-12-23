@@ -11,3 +11,6 @@ stock_addon.patches.v1_0.rename_stock_report
 # A DocType default never reaches an existing Single — fill the SAP
 # integration number field so the correlation is not silently off.
 stock_addon.patches.v1_0.set_integration_number_udf
+# Same reason: resending, cancellations and the nightly comparison with SAP
+# would otherwise arrive switched off.
+stock_addon.patches.v1_0.turn_on_sap_safeguards

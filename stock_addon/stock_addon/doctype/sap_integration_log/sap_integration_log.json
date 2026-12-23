@@ -51,12 +51,14 @@
    "fieldname": "reference_name",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Reference Name"
+   "label": "Reference Name",
+   "search_index": 1
   },
   {
    "fieldname": "sap_docentry",
    "fieldtype": "Data",
-   "label": "SAP DocEntry"
+   "label": "SAP DocEntry",
+   "search_index": 1
   },
   {
    "fieldname": "section_message",
@@ -72,7 +74,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-08-26 08:00:00.000000",
+ "modified": "2026-12-23 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock Addon",
  "name": "SAP Integration Log",

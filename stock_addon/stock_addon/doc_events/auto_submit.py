@@ -35,11 +35,11 @@ Two things make this less simple than it looks.
     re-insert a row that already exists and raise DuplicateEntryError.
     A freshly loaded copy is submitted instead.
 
-  * on_submit for both doctypes pushes to SAP over HTTPS with a
-    25-second timeout. Doing that inside the creating request puts a SAP
-    round trip in front of every order a rep places on a phone. So the
-    submit is enqueued to run once the request has committed, and only
-    runs in-request when someone deliberately asks for it.
+  * Submitting is a second round of validation and posting, and a rep on
+    a phone should not wait for it. So it is enqueued to run once the
+    request has committed, and only runs in-request when someone
+    deliberately asks for it. (Sending to SAP is a job of its own, after
+    the submit: see sap_integration/sending.py.)
 
 A failed submit never takes the document with it. The failure is rolled
 back to a savepoint, the draft survives, and the reason is written onto

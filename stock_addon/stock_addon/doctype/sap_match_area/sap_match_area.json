@@ -1,0 +1,87 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "area",
+  "compared",
+  "different",
+  "in_erpnext",
+  "in_sap",
+  "difference",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "area",
+   "fieldtype": "Data",
+   "label": "Compared",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "compared",
+   "fieldtype": "Int",
+   "label": "Records",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "different",
+   "fieldtype": "Int",
+   "label": "Different",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "in_erpnext",
+   "fieldtype": "Float",
+   "label": "In ERPNext",
+   "in_list_view": 1,
+   "read_only": 1,
+   "precision": "2",
+   "columns": 2
+  },
+  {
+   "fieldname": "in_sap",
+   "fieldtype": "Float",
+   "label": "In SAP",
+   "in_list_view": 1,
+   "read_only": 1,
+   "precision": "2",
+   "columns": 2
+  },
+  {
+   "fieldname": "difference",
+   "fieldtype": "Float",
+   "label": "ERPNext Less SAP",
+   "in_list_view": 1,
+   "read_only": 1,
+   "precision": "2",
+   "columns": 2
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-23 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Stock Addon",
+ "name": "SAP Match Area",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

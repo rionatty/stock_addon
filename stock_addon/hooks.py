@@ -143,6 +143,8 @@ after_migrate = [
     "stock_addon.stock_addon.workspace_setup.add_journey_plan_to_accounts_workspace",
     # SAP Integration home tile — self-healing upsert from the shipped JSON
     "stock_addon.stock_addon.workspace_setup.ensure_sap_integration_workspace",
+    # Marks what the pull brought in before there was a field to say so
+    "stock_addon.stock_addon.sap_integration.document_pull.mark_entered_in_sap",
     # Fields on another app's doctype — created here, not as fixtures, so a
     # site without HRMS loses the feature rather than the migrate.
     "stock_addon.stock_addon.hr_fields.ensure_hr_fields",
@@ -217,6 +219,8 @@ fixtures = [
                     "Work Order-custom_mfg",
                     "Work Order-custom_expiry_date",
                     "Batch-custom_batch_status",
+                    "Batch-custom_sap_batch_number",
+                    "Item Price-custom_sap_special_price",
                     "Quality Inspection-custom_batch_status",
                     "Sales Order-custom_sap_sync_status",
                     "Sales Order-custom_sap_docentry",
@@ -224,12 +228,14 @@ fixtures = [
                     "Sales Invoice-custom_sap_sync_status",
                     "Sales Invoice-custom_sap_docentry",
                     "Sales Invoice-custom_sap_docnum",
+                    "Sales Invoice-custom_from_sap",
                     "Material Request-custom_sap_sync_status",
                     "Material Request-custom_sap_docentry",
                     "Material Request-custom_sap_docnum",
                     "Payment Entry-custom_sap_sync_status",
                     "Payment Entry-custom_sap_docentry",
                     "Payment Entry-custom_sap_docnum",
+                    "Payment Entry-custom_from_sap",
                     "Field Expense-custom_sap_sync_status",
                     "Field Expense-custom_sap_docentry",
                     "Field Expense-custom_sap_docnum",
@@ -344,24 +350,28 @@ doc_events = {
         # Stock Addon Settings asks for it.
         "after_insert": "stock_addon.stock_addon.doc_events.auto_submit.after_insert",
         # SAP: van stock requests go to SAP as Inventory Transfer Requests
-        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_material_request_submit",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Landed Cost Voucher": {
         "on_submit": "stock_addon.stock_addon.doctype.landed_cost_voucher.landed_cost_voucher.create_purchase_invoice_from_landed_cost_voucher_taxes",
     },
     "Sales Invoice": {
+        "before_validate": "stock_addon.stock_addon.doc_events.sales_invoice.keep_the_price_on_the_receipt",
         "validate": [
             "stock_addon.stock_addon.doc_events.sales_invoice.validate",
             # coordinates from Sales Pro -> a map on the document
             "stock_addon.stock_addon.doc_events.geo.set_location_map",
         ],
         # SAP: invoices / credit notes push on submit
-        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_sales_invoice_submit",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Payment Entry": {
         "validate": "stock_addon.stock_addon.doc_events.geo.set_location_map",
         # SAP: incoming customer payments push on submit
-        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_payment_entry_submit",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Sales Order": {
         "validate": "stock_addon.stock_addon.doc_events.geo.set_location_map",
@@ -369,7 +379,8 @@ doc_events = {
         # Stock Addon Settings asks for it.
         "after_insert": "stock_addon.stock_addon.doc_events.auto_submit.after_insert",
         # SAP: only when "Send Sales Orders" is On Submit — the handler checks
-        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_sales_order_submit",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Lead": {
         # SAP has no lead object — a lead is a business partner of type
@@ -431,6 +442,16 @@ scheduler_events = {
         "* * * * *": [
             "stock_addon.stock_addon.sap_integration.realtime_sync.tick",
             "stock_addon.stock_addon.sap_integration.masters.scheduled_masters_sync",
+        ],
+        # Documents that did not reach SAP, once they have waited long enough
+        "*/5 * * * *": [
+            "stock_addon.stock_addon.sap_integration.sending.resend_due",
+        ],
+        # At night: does SAP agree with ERPNext, and expiry dates for batches
+        # that came without one
+        "30 1 * * *": [
+            "stock_addon.stock_addon.sap_integration.match_check.nightly",
+            "stock_addon.stock_addon.sap_integration.stock_pull.fill_batch_dates",
         ],
     },
 }
@@ -527,7 +548,7 @@ override_doctype_dashboards = {
 # Automatically update python controller files with type annotations for this app.
 # export_python_type_annotations = True
 
-# default_log_clearing_doctypes = {
-# 	"Logging DocType Name": 30  # days to retain logs
-# }
+default_log_clearing_doctypes = {
+    "SAP Integration Log": 90,  # days to keep; change it in Log Settings
+}
 
