@@ -1,6 +1,8 @@
 import frappe
 from frappe.utils import flt, now_datetime
 from erpnext.accounts.doctype.purchase_invoice.purchase_invoice import PurchaseInvoice
+from erpnext.accounts.party import get_party_account_currency
+from erpnext.setup.utils import get_exchange_rate
 from frappe import _
 
 # The series of every invoice created here — purchase_invoice_override.py
@@ -13,6 +15,9 @@ SERVICES_SERIES = "PINV-SERVICES-.###.-.YY."
 def create_purchase_invoice_from_landed_cost_voucher_taxes(doc, method):
     # Group the charge rows by supplier so each supplier gets exactly ONE
     # Purchase Invoice; every charge stays as its own tax line inside it.
+    # A supplier who billed in two currencies gets one for each: an invoice
+    # has a single currency and a single exchange rate.
+    company_currency = frappe.get_cached_value("Company", doc.company, "default_currency")
     supplier_charges = {}
     for tax_row in doc.taxes:
         supplier = tax_row.custom_supplier or getattr(doc, "supplier", None)
@@ -22,17 +27,27 @@ def create_purchase_invoice_from_landed_cost_voucher_taxes(doc, method):
                     tax_row.idx, tax_row.description or tax_row.expense_account
                 )
             )
-        supplier_charges.setdefault(supplier, []).append(tax_row)
+        billed_in = tax_row.account_currency or company_currency
+        rate = 1.0 if billed_in == company_currency else flt(tax_row.exchange_rate)
+        supplier_charges.setdefault((supplier, billed_in, rate), []).append(tax_row)
 
     series_counter = 1
-    for supplier, charge_rows in supplier_charges.items():
-        total_amount = sum(flt(r.amount) for r in charge_rows)
+    for (supplier, billed_in, rate), charge_rows in supplier_charges.items():
+        currency, conversion_rate, amounts = _in_invoice_currency(
+            doc, supplier, billed_in, rate, charge_rows, company_currency
+        )
+        total_amount = sum(amounts)
 
         pi = frappe.get_doc({
             "doctype": "Purchase Invoice",
             "purchase_invoice_type": "Landed Cost Voucher",
             "naming_series": SERVICES_SERIES,
             "supplier": supplier,
+            "company": doc.company,
+            # Named here, or ERPNext opens the invoice in the site's default
+            # currency and a charge of USD 900 is posted as UGX 900.
+            "currency": currency,
+            "conversion_rate": conversion_rate,
             "grand_total": total_amount,
             "posting_date": now_datetime(),
             "bill_no": f"LCV-{doc.name}-{series_counter}",
@@ -56,15 +71,15 @@ def create_purchase_invoice_from_landed_cost_voucher_taxes(doc, method):
 
         # One tax line per charge row — lines are kept separate, only the
         # invoice (header) is shared per supplier.
-        for tax_row in charge_rows:
+        for tax_row, tax_amount in zip(charge_rows, amounts):
             pi.append("taxes", {
                 "charge_type": "Actual",
                 # a flat amount is never inside the rate; the field's default would tick it (tax_inclusive.py)
                 "included_in_print_rate": 0,
                 "account_head": tax_row.expense_account,
                 "description": tax_row.description,
-                "tax_amount": tax_row.amount,
-                "total": tax_row.amount
+                "tax_amount": tax_amount,
+                "total": tax_amount
             })
 
         # Set flags before inserting
@@ -75,7 +90,7 @@ def create_purchase_invoice_from_landed_cost_voucher_taxes(doc, method):
         pi.insert(ignore_permissions=True)
         frappe.local.form_dict.pop("_lcv_invoice_doc", None)  # Clean up after insert
 
-        amount = frappe.format_value(total_amount, {"fieldtype": "Currency"})
+        amount = frappe.format_value(total_amount, {"fieldtype": "Currency"}, currency=currency)
         refused = _submit_created(pi)
         if refused:
             frappe.msgprint(
@@ -92,6 +107,29 @@ def create_purchase_invoice_from_landed_cost_voucher_taxes(doc, method):
             )
 
         series_counter += 1
+
+
+def _in_invoice_currency(doc, supplier, billed_in, rate, charge_rows, company_currency):
+    """(currency, conversion rate, amount of each charge) for one supplier's invoice.
+
+    The invoice is raised in the currency the charges were billed in, at the
+    voucher's own rate, so it posts exactly what the voucher spread over the
+    items. The exception is a supplier whose payable account is kept in
+    another foreign currency: ERPNext accepts invoices for them in that
+    currency only, so the charges are converted into it.
+    """
+    payable_in = get_party_account_currency("Supplier", supplier, doc.company)
+    if not payable_in or payable_in in (company_currency, billed_in):
+        return billed_in, rate, [flt(row.amount) for row in charge_rows]
+
+    payable_rate = flt(get_exchange_rate(payable_in, company_currency, doc.posting_date))
+    if not payable_rate:
+        frappe.throw(
+            _("Supplier {0} is paid in {1}, and there is no exchange rate from {1} to {2} on {3}. "
+              "Add one in Currency Exchange, then submit the voucher again.").format(
+                supplier, payable_in, company_currency, doc.posting_date)
+        )
+    return payable_in, payable_rate, [flt(flt(row.base_amount) / payable_rate, 2) for row in charge_rows]
 
 
 def _submit_created(created):
