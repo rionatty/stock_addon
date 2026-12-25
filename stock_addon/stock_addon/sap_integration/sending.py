@@ -4,8 +4,8 @@
 """Getting a document into SAP once: never twice, and never not at all.
 
 What each document looks like in SAP is described where the document
-belongs (transactions.py for selling). This is the part that is the same
-for all of them:
+belongs (transactions.py for selling, purchasing.py, banking.py and so on).
+This is the part that is the same for all of them:
 
   * A document is sent after ERPNext has saved it for good. It used to be
     posted from inside the submit, with the save still open: SAP could then
@@ -40,6 +40,7 @@ from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from stock_addon.stock_addon.sap_integration.connection import (
     SAPClient,
+    SAPError,
     SAPUnsure,
     get_settings,
     integration_enabled,
@@ -95,16 +96,53 @@ class Flow:
     blocked: Callable = _never
     # doc -> the $filter that finds it in SAP, or None where SAP cannot be asked
     find: Callable = _never
-    find_fields: str = "DocEntry,DocNum,Cancelled"
+    find_fields: str = ""                 # to read of it; its key and number, if not said
     cancels: bool = True
     # SAP closes it once everything on it is delivered. It is on nobody's
     # books, so there is nothing of it left to cancel then.
     closes: bool = False
     # (doc, SAP's answer) -> compare what SAP made of it
     verify: Callable | None = None
+    # What SAP calls its key and the number people know it by. Most documents
+    # have a DocEntry and a DocNum; a journal entry has a JdtNum.
+    key: str = "DocEntry"
+    number: str = "DocNum"
+    # What the cancelling is called: a deposit has a CancelDeposit.
+    cancel_action: str = "Cancel"
+    # A Stock Entry is one of several things in SAP, each with numbers of its
+    # own. These letters go before SAP's, so that they are told apart here.
+    prefix: str = ""
+    # (doc, afresh) -> (key, number). For what is more than one POST: it looks
+    # in SAP for itself before it makes anything, so it can simply be repeated.
+    put: Callable | None = None
+    undo: Callable | None = None          # doc -> takes back what `put` did
+    # What a person has to do over there once it is cancelled here, where SAP
+    # lets nobody do it from outside.
+    take_back: str = ""
+
+    @property
+    def fields(self):
+        return self.find_fields or f"{self.key},{self.number},Cancelled"
+
+    def key_of(self, doc):
+        """SAP's own key of a document here, or ""."""
+        held = (doc.get("custom_sap_docentry") or "").strip()
+        return held[len(self.prefix):] if self.prefix and held.startswith(self.prefix) else held
+
+    def held_as(self, key):
+        """How that key is kept here."""
+        return f"{self.prefix}{key}" if key is not None else None
 
 
 _FLOWS: dict[str, list[Flow]] = {}
+
+# What a document refers to has to be in SAP before it: the customer before
+# the invoice, the invoice before the payment. Cancelling goes the other way.
+SEND_ORDER = (
+    "Customer", "Supplier", "BOM", "Purchase Order", "Purchase Receipt", "Work Order", "Stock Entry",
+    "Stock Reconciliation", "Sales Order", "Delivery Note", "Sales Invoice", "Material Request",
+    "Purchase Invoice", "Landed Cost Voucher", "Payment Entry", "Journal Entry", "Field Expense",
+)
 
 
 def register(flow):
@@ -114,13 +152,40 @@ def register(flow):
 
 def flows():
     """Every registered flow. Importing the modules is what registers them."""
-    from stock_addon.stock_addon.sap_integration import transactions  # noqa: F401
-    return [flow for group in _FLOWS.values() for flow in group]
+    from stock_addon.stock_addon.sap_integration import (  # noqa: F401
+        accounts,
+        banking,
+        landed_costs,
+        partners,
+        production,
+        purchasing,
+        stock_moves,
+        transactions,
+    )
+    return [flow for doctype in SEND_ORDER for flow in _FLOWS.get(doctype, ())]
 
 
 def flow_for(doc):
+    """How this document goes to SAP, or None."""
     flows()
-    return next((flow for flow in _FLOWS.get(doc.doctype, []) if flow.applies(doc)), None)
+    candidates, went_as = _FLOWS.get(doc.doctype, []), None
+    held = (doc.get("custom_sap_docentry") or "").strip()
+    if held and any(flow.prefix for flow in candidates):
+        # What it went as decides, whatever the settings say today: SAP's
+        # deposit 12 and SAP's journal 12 have nothing to do with each other.
+        # One that went as several things has a number for each, "GI-7 GR-8",
+        # and is known by what it is here.
+        candidates = [flow for flow in candidates if (
+            _is_kind(doc, flow) and not held.isdigit() if flow.put
+            else flow.prefix == held.rstrip("0123456789"))]
+        went_as = next(iter(candidates), None)
+    return next((flow for flow in candidates if flow.applies(doc)), went_as)
+
+
+def _is_kind(doc, flow):
+    """Whether it is one of those this flow is for, cancelled or not."""
+    return all(doc.get(fieldname) == value for fieldname, value in flow.filters.items()
+               if fieldname != "docstatus")
 
 
 # ----------------------------------------------------------------- state
@@ -144,14 +209,67 @@ def entered_in_sap(doc):
 
 def stamp(doc, status, docentry=None, docnum=None):
     values = {"custom_sap_sync_status": status}
-    if docentry is not None:
+    # A customer has neither: its CardCode is all there is.
+    if docentry is not None and doc.meta.has_field("custom_sap_docentry"):
         values["custom_sap_docentry"] = str(docentry)
-    if docnum is not None:
+    if docnum is not None and doc.meta.has_field("custom_sap_docnum"):
         values["custom_sap_docnum"] = str(docnum)
     doc.db_set(values, update_modified=False, notify=True)
 
 
+def start_afresh(doc, method=None):
+    """before_insert: a document that takes the place of a cancelled one.
+
+    Amending copies everything, SAP's number and "Synced" too. The new one
+    would be taken for a document that is there already, and never be sent.
+    """
+    replaces = doc.get("amended_from")
+    if not replaces:
+        return
+    if entered_in_sap(doc) and doc.doctype != "BOM":
+        # SAP's own document stands, and this is now the copy of it.
+        frappe.db.set_value(doc.doctype, replaces, {"custom_sap_docentry": None, "custom_sap_docnum": None},
+                            update_modified=False)
+        return
+    if doc.doctype == "BOM":
+        # What a thing is made of can be changed in either system. This is
+        # such a change, made here.
+        doc.custom_from_sap = 0
+    for field in ("custom_sap_docentry", "custom_sap_docnum", "custom_sap_sync_status"):
+        if doc.meta.has_field(field):
+            doc.set(field, None)
+
+
 # --------------------------------------------------------------- sending
+def goes_first(doctype, name, retry=False):
+    """SAP's key of a document another one refers to, or "" where it has none.
+
+    One that is still on its way is sent now, so that the other can name it.
+    `retry`: also one that was refused, for what cannot go without it.
+    """
+    held, status = frappe.db.get_value(doctype, name, ["custom_sap_docentry", "custom_sap_sync_status"]) or ("", "")
+    if (held or "").strip() or status not in ((PENDING, FAILED) if retry else (PENDING,)):
+        return (held or "").strip()
+    send(doctype, name)
+    held, status = frappe.db.get_value(doctype, name, ["custom_sap_docentry", "custom_sap_sync_status"])
+    if status == PENDING:
+        raise SAPError(f"{name} is being sent to SAP at this moment. This one follows it by itself.")
+    return (held or "").strip()
+
+
+def is_in_sap(doctype, name):
+    """SAP's key of a document that another one is drawn from, or None where it
+    was never meant to go there. One that was, and is not there yet, holds the
+    other up: without it SAP would take that for something new."""
+    entry = goes_first(doctype, name, retry=True)
+    if entry:
+        return cint(entry)
+    if frappe.db.get_value(doctype, name, "custom_sap_sync_status") in (PENDING, FAILED, CHECK):
+        raise SAPError(f"{name} has to be in SAP first, and is not: the SAP Integration Log says why. "
+                       "This one follows it by itself.")
+    return None
+
+
 def queue_send(doc):
     """Send a document once ERPNext has finished saving it."""
     if not integration_enabled():
@@ -199,7 +317,8 @@ def send(doctype, docname, first=False):
             note_settled(doc.name)
         # Cancelled here while SAP was still answering: that cancellation
         # found this send in its way and left it to us.
-        if sent and cint(frappe.db.get_value(doctype, docname, "docstatus")) == 2:
+        if sent and (cint(frappe.db.get_value(doctype, docname, "docstatus")) == 2
+                     or flow.take_back and not _still_wanted(frappe.get_doc(doctype, docname), flow)):
             queue_cancel(frappe.get_doc(doctype, docname))
             frappe.db.commit()
         return sent
@@ -208,7 +327,8 @@ def send(doctype, docname, first=False):
 def _half_sent(doc, flow):
     """Whether sending this was begun, never finished, and SAP cannot be asked
     how far it got: the worker went down in the middle. Marks it for a person."""
-    if doc.get("custom_sap_sync_status") == CHECK or flow.find(doc) or not sending_started(doc.name):
+    if (doc.get("custom_sap_sync_status") == CHECK or flow.put or flow.find(doc)
+            or not sending_started(doc.name)):
         return False
     _failed(doc, CHECK, flow.label, None, _might_be_there(doc))
     frappe.db.commit()
@@ -229,15 +349,19 @@ def _send(doc, flow, look_first, afresh=False):
     endpoint, payload = flow.doctype, None
     try:
         endpoint = flow.endpoint(doc)
-        if look_first and link_to_sap(doc, flow, endpoint, cancelled_too=not afresh):
-            return True
-        payload = flow.build(doc)
-        # The pull can meet SAP's copy before our stamp is committed.
-        note_sending(doc.name)
-        result = SAPClient().post(endpoint, payload)
-        docentry, docnum = document_keys(result)
-        if docentry is None and flow.find(doc):
-            raise SAPUnsure(f"{endpoint}: SAP's answer names no document ({str(result)[:300]})")
+        if flow.put:
+            note_sending(doc.name)
+            result, (docentry, docnum) = None, flow.put(doc, afresh)
+        else:
+            if look_first and link_to_sap(doc, flow, endpoint, cancelled_too=not afresh):
+                return True
+            payload = flow.build(doc)
+            # The pull can meet SAP's copy before our stamp is committed.
+            note_sending(doc.name)
+            result = SAPClient().post(endpoint, payload)
+            docentry, docnum = document_keys(result, flow.key, flow.number)
+            if docentry is None and flow.find(doc):
+                raise SAPUnsure(f"{endpoint}: SAP's answer names no document ({str(result)[:300]})")
     except SAPUnsure as e:
         return _settle_unsure(doc, flow, endpoint, payload, e, afresh)
     except Exception as e:
@@ -247,10 +371,10 @@ def _send(doc, flow, look_first, afresh=False):
         return False
 
     note_pushed(endpoint, docentry, doc.name)
-    stamp(doc, SYNCED, docentry, docnum)
+    stamp(doc, SYNCED, flow.held_as(docentry), docnum)
     log_sap("Push", "Success", endpoint, doc.doctype, doc.name, docentry,
-            f"{flow.label} sent to SAP (DocNum {docnum})")
-    if flow.verify:
+            f"{flow.label} sent to SAP" + (f" (DocNum {docnum})" if docnum else ""))
+    if flow.verify and result:
         try:
             flow.verify(doc, result)
         except Exception:
@@ -261,11 +385,11 @@ def _send(doc, flow, look_first, afresh=False):
 def _settle_unsure(doc, flow, endpoint, payload, error, afresh):
     """The document was sent and no answer came. Find out before anything else."""
     try:
-        if link_to_sap(doc, flow, endpoint, cancelled_too=not afresh):
+        if not flow.put and link_to_sap(doc, flow, endpoint, cancelled_too=not afresh):
             return True
     except Exception:
         pass                                    # SAP is still not answering
-    if flow.find(doc):
+    if flow.put or flow.find(doc):
         # SAP can be asked, and will be, before this is sent again.
         _failed(doc, FAILED, endpoint, payload, error)
     else:
@@ -298,7 +422,7 @@ def _failed(doc, status, endpoint, payload, error):
     log_sap("Push", "Failed", endpoint, doc.doctype, doc.name, message=f"{error}{sent}")
 
 
-def document_keys(result):
+def document_keys(result, key="DocEntry", number="DocNum"):
     """(DocEntry, DocNum) from whatever SAP sent back.
 
     An entity POST answers with the document itself, so the keys are at the
@@ -308,11 +432,11 @@ def document_keys(result):
     """
     if not isinstance(result, dict):
         return None, None
-    if result.get("DocEntry") is not None or result.get("DocNum") is not None:
-        return result.get("DocEntry"), result.get("DocNum")
+    if result.get(key) is not None or result.get(number) is not None:
+        return result.get(key), result.get(number)
     for value in result.values():
         if isinstance(value, dict):
-            entry, num = document_keys(value)
+            entry, num = document_keys(value, key, number)
             if entry is not None or num is not None:
                 return entry, num
     return None, None
@@ -329,18 +453,18 @@ def find_in_sap(doc, flow, endpoint, cancelled_too=False):
     condition = flow.find(doc)
     if not condition:
         return None
-    held = cint(doc.get("custom_sap_docentry"))
+    held = cint(flow.key_of(doc))
     if held:
         # The number it has is surer than its name: one of two copies keeps
         # the name of the other over there (see leave_to_the_other).
-        condition = f"DocEntry eq {held} or {condition}"
+        condition = f"{flow.key} eq {held} or {condition}"
     rows = SAPClient().get(endpoint, params={
-        "$select": flow.find_fields,
+        "$select": flow.fields,
         "$filter": condition,
-        "$orderby": "DocEntry desc",
+        "$orderby": f"{flow.key} desc",
         "$top": 5,
     }).get("value") or []
-    standing = {cint(row.get("DocEntry")): row for row in rows if not is_cancelled(row)}
+    standing = {cint(row.get(flow.key)): row for row in rows if not is_cancelled(row)}
     found = standing.get(held) or next(iter(standing.values()), None)
     if not found and cancelled_too:
         # not the opposite document SAP raised to cancel it
@@ -358,11 +482,12 @@ def link_to_sap(doc, flow, endpoint, cancelled_too=False):
     row = find_in_sap(doc, flow, endpoint, cancelled_too)
     if not row:
         return False
-    stamp(doc, SYNCED, row.get("DocEntry"), row.get("DocNum"))
-    note_pushed(endpoint, row.get("DocEntry"), doc.name)
+    entry, number = row.get(flow.key), row.get(flow.number)
+    stamp(doc, SYNCED, flow.held_as(entry), number)
+    note_pushed(endpoint, entry, doc.name)
     doc.flags.cancelled_there = is_cancelled(row)
-    log_sap("Push", "Success", endpoint, doc.doctype, doc.name, row.get("DocEntry"),
-            f"{flow.label} was already in SAP (DocNum {row.get('DocNum')}); linked to it "
+    log_sap("Push", "Success", endpoint, doc.doctype, doc.name, entry,
+            f"{flow.label} was already in SAP (DocNum {number}); linked to it "
             "instead of sending a second one"
             + (". It has been cancelled there" if doc.flags.cancelled_there else ""))
     return True
@@ -378,9 +503,10 @@ def resend_due():
             return
         # Cancelling first, and payments before what they paid: SAP does not
         # let go of a paid invoice, nor take a second payment for one.
+        doctypes = list(dict.fromkeys(flow.doctype for flow in flows()))
         due = list(islice(chain(
-            (entry for flow in reversed(flows()) for entry in _due(flow, "cancel")),
-            (entry for flow in flows() for entry in _due(flow, "send")),
+            (entry for doctype in reversed(doctypes) for entry in _due(doctype, "cancel")),
+            (entry for doctype in doctypes for entry in _due(doctype, "send")),
         ), RESEND_BATCH))
         if not due:
             return
@@ -411,17 +537,23 @@ def _attempt(doctype, docname, action):
         return False
 
 
-def _due(flow, action):
-    """(doctype, name, action) for this flow's documents whose turn has come."""
-    waiting = _names(flow, action, CANCEL_FAILED if action == "cancel" else FAILED, 500)
-    # Pending for a quarter of an hour means the job that had it is gone.
-    waiting += _names(flow, action, PENDING, 500,
-                      modified=("<", add_to_date(now_datetime(), minutes=-15)))
+def _due(doctype, action):
+    """(doctype, name, action) for the documents whose turn has come. One small
+    question per kind of document: this is asked every few minutes."""
+    which, *others = [flow.filters for flow in _FLOWS[doctype]]
+    which = {"docstatus": 2} if action == "cancel" else {
+        fieldname: value for fieldname, value in which.items()
+        if all(filters.get(fieldname) == value for filters in others)}
+    now = now_datetime()
+    waiting = [row.name for row in frappe.get_all(
+        doctype, fields=["name", "custom_sap_sync_status", "modified"], limit=500, filters=dict(
+            which, custom_sap_sync_status=("in", [CANCEL_FAILED if action == "cancel" else FAILED, PENDING])))
+        # Pending for a quarter of an hour means the job that had it is gone.
+        if row.custom_sap_sync_status != PENDING or get_datetime(row.modified) < add_to_date(now, minutes=-15)]
     if not waiting:
         return
 
-    failures = _failures(flow.doctype, waiting)
-    now = now_datetime()
+    failures = _failures(doctype, waiting)
     for name in waiting:
         count, last = failures.get(name, (0, None))
         if count >= GIVE_UP_AFTER:
@@ -429,12 +561,16 @@ def _due(flow, action):
         if count and last and get_datetime(last) > add_to_date(
                 now, minutes=-RESEND_AFTER[min(count, len(RESEND_AFTER)) - 1]):
             continue
-        doc = frappe.get_doc(flow.doctype, name)
-        if flow_for(doc) is not flow:
-            continue                    # another flow of the same doctype
-        if action == "send" and not flow.automatic(doc):
+        doc = frappe.get_doc(doctype, name)
+        flow = flow_for(doc)
+        if not flow:
+            continue
+        if action == "cancel":
+            if not flow.cancels:
+                continue
+        elif not _still_wanted(doc, flow) or not flow.automatic(doc):
             continue                    # sent by hand: a person decides again
-        yield flow.doctype, name, action
+        yield doctype, name, action
 
 
 def _failures(doctype, names):
@@ -469,6 +605,8 @@ def queue_cancel(doc):
     if not integration_enabled() or doc.flags.get("cancelled_in_sap"):
         return
     flow = flow_for(doc)
+    if flow and flow.take_back:
+        return _leave_to_a_person(doc, flow)
     if not flow or not flow.cancels or leave_to_the_other(doc):
         return
     if entered_in_sap(doc) or not integration_enabled("push_cancellations"):
@@ -482,6 +620,24 @@ def queue_cancel(doc):
                    doctype=doc.doctype, docname=doc.name)
 
 
+def _leave_to_a_person(doc, flow):
+    """Cancelled here, and only somebody in SAP can take it back there."""
+    status = doc.get("custom_sap_sync_status")
+    if in_sap(doc) or status == CHECK or (status == PENDING and sending_started(doc.name)):
+        if integration_enabled("push_cancellations"):
+            stamp(doc, CANCEL_FAILED)
+            log_sap("Push", "Failed", flow.label, doc.doctype, doc.name,
+                    message=f"{doc.name} was cancelled here. {flow.take_back.format(name=doc.name)}")
+    elif status:
+        stamp(doc, CANCELLED)                   # it never got there, and now it never will
+
+
+def _is_left_there(doc, flow):
+    """Whether it waits for a person to have taken it back in SAP."""
+    return bool(flow and flow.take_back) and not _still_wanted(doc, flow) and (
+        doc.get("custom_sap_sync_status") in (SYNCED, CHECK, CANCEL_FAILED))
+
+
 def cancel_in_sap(doctype, docname):
     """Cancel SAP's copy of a document cancelled here. Returns what became of
     it, in a sentence, or False when it is still standing."""
@@ -490,7 +646,7 @@ def cancel_in_sap(doctype, docname):
             return False
         doc = frappe.get_doc(doctype, docname)
         flow = flow_for(doc)
-        if not flow or cint(doc.docstatus) != 2 or entered_in_sap(doc):
+        if not flow or not flow.cancels or cint(doc.docstatus) != 2 or entered_in_sap(doc):
             return False
         done = _cancel(doc, flow)
         frappe.db.commit()
@@ -504,16 +660,22 @@ def _cancel(doc, flow):
         return done
     try:
         endpoint = flow.endpoint(doc)
-        docentry = (doc.get("custom_sap_docentry") or "").strip()
+        docentry = flow.key_of(doc)
+        if flow.undo:
+            flow.undo(doc)
+            stamp(doc, CANCELLED)
+            log_sap("Push", "Success", endpoint, doc.doctype, doc.name, docentry,
+                    f"{flow.label} cancelled in SAP ({docentry})")
+            return done
         if not docentry:
             # A send whose answer was lost may still have arrived.
             row = find_in_sap(doc, flow, endpoint)
             if not row:
                 stamp(doc, CANCELLED)
                 return done
-            docentry = row.get("DocEntry")
+            docentry = row.get(flow.key)
             # SAP may refuse, and then somebody has to know which one it is.
-            stamp(doc, PENDING, docentry, row.get("DocNum"))
+            stamp(doc, PENDING, flow.held_as(docentry), row.get(flow.number))
         else:
             left = leave_to_the_other(doc)
             if left:
@@ -528,7 +690,7 @@ def _cancel(doc, flow):
                 stamp(doc, CANCELLED)
                 log_sap("Push", "Warning", endpoint, doc.doctype, doc.name, docentry, done)
                 return done
-        SAPClient().cancel(endpoint, docentry)
+        SAPClient().cancel(endpoint, docentry, flow.cancel_action)
     except Exception as e:
         stamp(doc, CANCEL_FAILED)
         log_sap("Push", "Failed", endpoint, doc.doctype, doc.name, doc.get("custom_sap_docentry"),
@@ -576,12 +738,34 @@ def leave_to_the_other(doc):
 def _in_sap_now(endpoint, docentry, flow):
     """SAP's document as it stands, or {} when it is not found."""
     rows = SAPClient().get(endpoint, params={
-        "$select": flow.find_fields, "$filter": f"DocEntry eq {cint(docentry)}", "$top": 1,
+        "$select": flow.fields, "$filter": f"{flow.key} eq {cint(docentry)}", "$top": 1,
     }).get("value") or []
     return rows[0] if rows else {}
 
 
 # --------------------------------------------------------------- by hand
+def show_on_form(doc, method=None):
+    """onload: which buttons its form may show (public/js/sap_send_button.js).
+    None at all for what does not go to SAP, or while that is switched off."""
+    try:
+        if doc.is_new() or (doc.meta.is_submittable and cint(doc.docstatus) == 0) or not integration_enabled():
+            return
+        flow = flow_for(doc)
+        left = _is_left_there(doc, flow)
+        if not flow or not (left or _is_kind(doc, flow)):
+            return
+        doc.set_onload("sap", {
+            "send": not flow.blocked(doc),
+            "cancel": flow.cancels,
+            "remove": left,
+            # Is SAP asked before anything goes there a second time?
+            "asks": bool(flow.put or flow.find(doc)),
+        })
+    except Exception:
+        # The document has to open all the same.
+        frappe.log_error(title=f"SAP: buttons of {doc.name}", message=frappe.get_traceback(), defer_insert=True)
+
+
 @frappe.whitelist()
 def push_document(doctype, name, force=0):
     """Send one document on demand — the "Send to SAP" button, and "Resend"
@@ -633,9 +817,25 @@ def mark_in_sap(doctype, name):
 
 
 @frappe.whitelist()
+def mark_removed(doctype, name):
+    """The "Removed in SAP" button: somebody took back over there what SAP
+    lets nobody cancel from outside."""
+    doc = _for_sending(doctype, name)
+    flow = flow_for(doc)
+    if not _is_left_there(doc, flow):
+        frappe.throw(_("{0} is not waiting for anybody to remove it from SAP.").format(name))
+    stamp(doc, CANCELLED)
+    log_sap("Push", "Success", flow.label, doctype, name, message=f"Removed in SAP by {frappe.session.user}")
+    return _("{0} is marked as removed from SAP.").format(name)
+
+
+@frappe.whitelist()
 def cancel_document(doctype, name):
     """The "Cancel in SAP" button on a document cancelled here only."""
     doc = _for_sending(doctype, name)
+    flow = flow_for(doc)
+    if _is_left_there(doc, flow):
+        frappe.throw(_(flow.take_back).format(name=name))
     if cint(doc.docstatus) != 2:
         frappe.throw(_("{0} is not cancelled here.").format(name))
     if entered_in_sap(doc):
@@ -662,7 +862,8 @@ def resend_from_log(log_name):
         frappe.throw(_("This log entry is not tied to a document, so there is nothing to resend."))
     if not frappe.db.exists(log.reference_doctype, log.reference_name):
         frappe.throw(_("{0} {1} no longer exists.").format(log.reference_doctype, log.reference_name))
-    if cint(frappe.db.get_value(log.reference_doctype, log.reference_name, "docstatus")) == 2:
+    doc = frappe.get_doc(log.reference_doctype, log.reference_name)
+    if cint(doc.docstatus) == 2 or _is_left_there(doc, flow_for(doc)):
         return cancel_document(log.reference_doctype, log.reference_name)
     return push_document(log.reference_doctype, log.reference_name)
 
@@ -691,20 +892,22 @@ def push_pending(limit=100):
 
 def retry_failed():
     """Try again whatever went wrong last time, due or not."""
-    stuck = [(flow.doctype, name) for flow in reversed(flows()) for status in (CANCEL_FAILED, PENDING)
-             for name in _names(flow, "cancel", status, 50)]
+    # Once each: a doctype can have several flows.
+    stuck = list(dict.fromkeys(
+        (flow.doctype, name) for flow in reversed(flows()) for status in (CANCEL_FAILED, PENDING)
+        for name in _names(flow, "cancel", status, 50)))
     done = sum(bool(_attempt(doctype, name, "cancel")) for doctype, name in stuck)
     results = [_("Cancelled in SAP: {0} of {1}").format(done, len(stuck))] if stuck else []
     results.append(_send_all(lambda flow: _names(flow, "send", FAILED, 50), 50))
     return ", ".join(filter(None, results)) or _("Nothing to retry — no failed documents found.")
 
 
-def _names(flow, action, status, limit, **more):
+def _names(flow, action, status, limit):
     """Documents with that status which are to be sent, or to be cancelled."""
     if action == "cancel" and not flow.cancels:
         return []
     which = {"docstatus": 2} if action == "cancel" else flow.filters
-    return frappe.get_all(flow.doctype, filters=dict(which, custom_sap_sync_status=status, **more),
+    return frappe.get_all(flow.doctype, filters=dict(which, custom_sap_sync_status=status),
                           pluck="name", limit=limit)
 
 

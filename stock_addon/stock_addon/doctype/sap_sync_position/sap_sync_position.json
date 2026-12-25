@@ -1,0 +1,49 @@
+{
+ "actions": [],
+ "autoname": "field:entity",
+ "creation": "2026-12-24 08:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "entity",
+  "docentry"
+ ],
+ "fields": [
+  {
+   "fieldname": "entity",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "SAP Documents",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "description": "Everything up to this number has been looked at. -1: SAP had none yet.",
+   "fieldname": "docentry",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Checked Up To",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "links": [],
+ "modified": "2026-12-24 08:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Stock Addon",
+ "name": "SAP Sync Position",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "delete": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

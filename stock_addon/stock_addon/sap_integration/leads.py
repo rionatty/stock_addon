@@ -24,12 +24,10 @@ in the app.
 """
 
 import frappe
-from frappe import _
 
 from stock_addon.stock_addon.sap_integration.connection import (
     SAPClient,
     SAPError,
-    get_settings,
     integration_enabled,
     log_sap,
     note_pushed,
@@ -164,14 +162,11 @@ def _convert_in_sap(doc, card_code):
 
 # ------------------------------------------------------------- helpers
 def _next_card_code():
-    """The next code in the sequence shared with customers.
-
-    Both tables are scanned. A lead keeps its code when it converts, so a
-    code issued to a lead is a code no customer may ever be given.
-    """
-    from stock_addon.stock_addon.sap_integration.masters import _next_code_number
-    prefix = (get_settings().get("customer_code_prefix") or "C").strip()
-    return f"{prefix}{_next_code_number(prefix):05d}"
+    """The next code in the sequence shared with customers. A lead keeps its
+    code when it converts, so a code issued to a lead is a code no customer
+    may ever be given."""
+    from stock_addon.stock_addon.sap_integration.partners import next_code
+    return next_code("Customer")
 
 
 def _sales_employee_code(doc):

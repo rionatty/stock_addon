@@ -32,11 +32,15 @@ from stock_addon.stock_addon.sap_integration.connection import (
     odata_text,
     origin_text,
 )
+from stock_addon.stock_addon.sap_integration.directions import switched_off
+from stock_addon.stock_addon.sap_integration.lookups import tax_is_in_prices
+from stock_addon.stock_addon.sap_integration.partners import card_code
 from stock_addon.stock_addon.sap_integration.sending import (  # noqa: F401
     Flow,
     cancel_document,
     in_sap,
     mark_in_sap,
+    mark_removed,
     push_document,
     push_pending,
     queue_cancel,
@@ -74,14 +78,7 @@ def _sap_warehouse(erp_warehouse, required=False, context=""):
 
 
 def _cardcode(customer):
-    code = frappe.db.get_value("Customer", customer, "custom_sap_cardcode")
-    if not code:
-        raise SAPError(
-            f"Customer '{customer}' has no SAP CardCode. "
-            "Run 'Sync Customers' in SAP Integration Settings, or set "
-            "custom_sap_cardcode on the customer."
-        )
-    return code
+    return card_code("Customer", customer)
 
 
 def _account_code(account, required=True):
@@ -109,8 +106,9 @@ def _account_code(account, required=True):
     return code or None
 
 
-def _sap_items(item_codes):
-    """What SAP knows about these items: {ItemCode: row}."""
+def _sap_items(item_codes, *more):
+    """What SAP knows about these items: {ItemCode: row}. `more`: fields to read
+    besides the usual ones."""
     codes = sorted({(c or "").strip() for c in item_codes if (c or "").strip()})
     client = SAPClient()
     found = {}
@@ -118,7 +116,7 @@ def _sap_items(item_codes):
         expression = " or ".join(
             f"ItemCode eq {odata_text(code)}" for code in codes[start:start + 20])
         rows = client.get_all("Items", params={
-            "$select": "ItemCode,UoMGroupEntry,InventoryUoMEntry",
+            "$select": ",".join(("ItemCode", "UoMGroupEntry", "InventoryUoMEntry", *more)),
             "$filter": expression,
         })
         found.update({(row.get("ItemCode") or "").strip(): row for row in rows})
@@ -126,8 +124,13 @@ def _sap_items(item_codes):
 
 
 def _assert_items_in_sap(doc):
-    """SAP's row for every item on the document, or an error naming the ones
-    it does not have.
+    """SAP's row for every item on the document: see _need_in_sap."""
+    return _need_in_sap([item.item_code for item in doc.items])
+
+
+def _need_in_sap(codes):
+    """SAP's row for each of these items, or an error naming the ones it does
+    not have.
 
     SAP silently DROPS document lines whose item it does not recognise,
     then rejects the document for having no lines ("Item number is
@@ -135,7 +138,6 @@ def _assert_items_in_sap(doc):
     actual items — typically ones created in ERPNext that were never
     created in, or synced from, SAP.
     """
-    codes = [item.item_code for item in doc.items]
     found = _sap_items(codes)
     missing = sorted({code for code in codes if code and code not in found})
     if missing:
@@ -338,27 +340,6 @@ def _costing_codes(doc):
     }
 
 
-def _is_tax_inclusive(doc):
-    """Is the ERPNext rate the price the customer pays (VAT included)?
-
-    SAP always computes VAT itself from the line's tax code, so sending a
-    gross price as UnitPrice makes SAP add the tax a second time — the
-    document then totals more than the ERPNext invoice.
-
-    Read from the document where possible:
-      - tax rows flagged "included in print rate" -> rate is gross
-      - ordinary tax rows on top                  -> rate is net
-      - no tax rows at all                        -> ambiguous, so the
-        "Prices Include Tax" setting decides (default on: retail/van
-        prices quote VAT-inclusive, and SAP still applies its own
-        default tax code to the line).
-    """
-    tax_rows = doc.get("taxes") or []
-    if tax_rows:
-        return any(cint(t.get("included_in_print_rate")) for t in tax_rows)
-    return cint(get_settings().get("prices_include_tax"))
-
-
 def _vat_group_for(doc):
     """SAP VatGroup for the invoice's ERPNext tax template, via the
     Settings → Tax Mapping table. None when unmapped (SAP then applies
@@ -367,7 +348,7 @@ def _vat_group_for(doc):
     if not template:
         return None
     for m in (get_settings().get("tax_mappings") or []):
-        if m.erpnext_tax_template == template:
+        if m.erpnext_tax_template == template and m.get("category") != "bovcInputTax":
             return m.sap_tax_code
     return None
 
@@ -383,7 +364,7 @@ def _sales_lines(doc):
     UnitPrice makes SAP add the tax a second time.
     """
     sap_items = _assert_items_in_sap(doc)
-    price_field = "PriceAfterVAT" if _is_tax_inclusive(doc) else "UnitPrice"
+    price_field = "PriceAfterVAT" if tax_is_in_prices(doc) else "UnitPrice"
     vat_group = _vat_group_for(doc)
     costing = _costing_codes(doc)
 
@@ -407,11 +388,30 @@ def _sales_lines(doc):
         # per-line promise date on an order; SAP keeps its own line ship dates
         if item.get("delivery_date"):
             line["ShipDate"] = str(item.delivery_date)
-        if batches:
+        delivered = _delivered_with(doc, item)
+        if delivered:
+            line.update(delivered)
+        elif batches:
             line["BatchNumbers"] = batches
         line.update(costing)
         lines.append(line)
     return lines
+
+
+DELIVERY = 15                        # a line's BaseType
+
+
+def _delivered_with(doc, item):
+    """The line of a delivery entered in SAP that an invoice row bills, or {}.
+
+    SAP has taken those goods out of stock, and would take them out again for
+    an invoice that does not say so."""
+    note, row = item.get("delivery_note"), item.get("dn_detail")
+    if not note or not row or doc.doctype != "Sales Invoice" or cint(doc.get("is_return")):
+        return {}
+    entry = cint(frappe.db.get_value("Delivery Note", note, "custom_sap_docentry"))
+    line = cint(frappe.db.get_value("Delivery Note Item", row, "custom_sap_line"))
+    return {"BaseType": DELIVERY, "BaseEntry": entry, "BaseLine": line - 1} if entry and line else {}
 
 
 def _sales_header(doc, date, due_date):
@@ -482,6 +482,16 @@ def _verify_total(doc, result):
         "has no SAP code in the Tax Mapping table, or SAP applied a price or discount of its own."))
 
 
+def _verify_invoice(doc, result):
+    """A credit note in SAP brings the goods on it back into stock."""
+    _verify_total(doc, result)
+    if (cint(doc.is_return) and not cint(doc.get("update_stock")) and doc.get("return_against")
+            and cint(frappe.db.get_value("Sales Invoice", doc.return_against, "update_stock"))):
+        log_sap("Push", "Warning", "CreditNotes", doc.doctype, doc.name, result.get("DocEntry"), message=(
+            f"{doc.name} takes no goods back into stock here, but SAP does with credit note "
+            f"{result.get('DocNum')}. If they did not come back, take them out there with a goods issue."))
+
+
 def _by_our_number(doc):
     return f"NumAtCard eq {odata_text(doc.name)}"
 
@@ -504,10 +514,6 @@ def _invoice_entity(doc):
 
 def _invoice_flag(doc):
     return "push_credit_notes" if cint(doc.is_return) else "push_sales_invoices"
-
-
-def _switched_off(doctype):
-    return _("Pushing {0} is switched off in SAP Integration Settings.").format(_(doctype))
 
 
 def sales_order_push_mode():
@@ -541,11 +547,13 @@ register(Flow(
     label="Sales Invoice",
     endpoint=_invoice_entity,
     build=build_sales_invoice,
+    # What was open when ERPNext was started: SAP has the real one.
+    applies=lambda doc: doc.get("is_opening") != "Yes",
     automatic=lambda doc: integration_enabled(_invoice_flag(doc)),
-    blocked=lambda doc: None if integration_enabled(_invoice_flag(doc)) else _switched_off(doc.doctype),
+    blocked=lambda doc: switched_off(_invoice_flag(doc), doc.doctype),
     find=_by_our_number,
     find_fields=DOCUMENT_FIELDS,
-    verify=_verify_total,
+    verify=_verify_invoice,
 ))
 
 
@@ -663,7 +671,7 @@ register(Flow(
     endpoint=lambda doc: "InventoryTransferRequests",
     build=build_transfer_request,
     automatic=lambda doc: integration_enabled("push_transfer_requests"),
-    blocked=lambda doc: None if integration_enabled("push_transfer_requests") else _switched_off(doc.doctype),
+    blocked=lambda doc: switched_off("push_transfer_requests", doc.doctype),
     filters={"docstatus": 1, "material_request_type": "Material Transfer"},
     find=_by_transfer_remark,
     # Nor does it have a Cancelled flag: closed is all SAP says of one it cancelled.
@@ -672,7 +680,7 @@ register(Flow(
 ))
 
 
-# --------------------------------------------------- incoming payments
+# ---------------------------------------------------------------- dates
 def _sap_date(value):
     """A date SAP will read the same way every time.
 
@@ -686,177 +694,6 @@ def _sap_date(value):
         return getdate(value).isoformat()
     except Exception:
         return str(value)
-
-
-def _assert_local_currency(doc):
-    """SAP takes a payment's amounts in local currency. Sent as they are, USD
-    100 received would be booked there as 100 shillings, so a payment in
-    another currency is left for a person to enter."""
-    company_currency = frappe.get_cached_value("Company", doc.company, "default_currency")
-    foreign = {doc.get("paid_from_account_currency"), doc.get("paid_to_account_currency")} \
-        - {None, "", company_currency}
-    if foreign:
-        raise SAPError(
-            f"{doc.name} is in {', '.join(sorted(foreign))}. Payments go to SAP in "
-            f"{company_currency} only — enter this one in SAP by hand.")
-
-
-def _sap_invoice_state(docentries):
-    """What SAP currently thinks of these invoices.
-
-    Returns {DocEntry: {"closed": bool, "open": float}}. Amounts are in
-    local currency (DocTotal / PaidToDate), which is what CashSum and
-    SumApplied are in too.
-
-    Worth the extra round trip: SAP rejects a whole payment with -10
-    "Invoice is already closed or blocked" if ONE line names an invoice
-    that has since been settled or cancelled there, and the rejection
-    does not say which. Asking first turns that into a payment that
-    posts, applying what can still be applied.
-    """
-    entries = sorted({cint(e) for e in docentries if cint(e)})
-    if not entries:
-        return {}
-
-    state = {}
-    client = SAPClient()
-    for start in range(0, len(entries), 20):    # keep each $filter sane
-        chunk = entries[start:start + 20]
-        expression = " or ".join(f"DocEntry eq {entry}" for entry in chunk)
-        rows = client.get_all("Invoices", params={
-            "$select": "DocEntry,DocumentStatus,DocTotal,PaidToDate,Cancelled",
-            "$filter": expression,
-        })
-        for row in rows:
-            open_amount = flt(row.get("DocTotal")) - flt(row.get("PaidToDate"))
-            state[cint(row.get("DocEntry"))] = {
-                "closed": (row.get("DocumentStatus") == "bost_Close"
-                           or row.get("Cancelled") == "tYES"),
-                "open": open_amount,
-            }
-    return state
-
-
-def build_incoming_payment(doc):
-    settings = get_settings()
-    _assert_local_currency(doc)
-
-    # The account the money actually landed in — each route/van has its
-    # own cash account and banking has its own bank account, so the SAP
-    # posting must follow the ERPNext account rather than one global
-    # code. The setting is only the fallback for accounts not yet mapped.
-    account_code = _account_code(doc.get("paid_to"), required=False) or settings.sap_cash_account
-    if not account_code:
-        raise SAPError(
-            f"Account '{doc.get('paid_to')}' has no SAP G/L code, and no fallback "
-            "is set in SAP Integration Settings (SAP Cash G/L Account Code)."
-        )
-
-    # SAP splits the payment by instrument: cash goes in CashAccount,
-    # anything through a bank goes in TransferAccount with the date and
-    # amount, or the document simply will not post.
-    is_bank = frappe.db.get_value("Account", doc.get("paid_to"), "account_type") == "Bank"
-    payload = {
-        "CardCode": _cardcode(doc.party),
-        "DocDate": _sap_date(doc.posting_date),
-        "Remarks": origin_text(doc.name)[:250],
-    }
-    if is_bank:
-        payload["TransferAccount"] = account_code
-        payload["TransferSum"] = flt(doc.paid_amount)
-        payload["TransferDate"] = _sap_date(doc.get("reference_date") or doc.posting_date)
-        if doc.get("reference_no"):
-            payload["TransferReference"] = str(doc.reference_no)[:50]
-    else:
-        payload["CashAccount"] = account_code
-        payload["CashSum"] = flt(doc.paid_amount)
-
-    # Which ERPNext references could point at a SAP invoice at all.
-    # Credit notes (is_return) and invoices that never reached SAP cannot.
-    # One line per invoice: ERPNext has a row for each of its instalments.
-    wanted, unmapped = {}, []
-    for ref in doc.get("references", []):
-        if ref.reference_doctype != "Sales Invoice":
-            unmapped.append(f"{ref.reference_doctype} {ref.reference_name}")
-            continue
-        docentry, is_return = frappe.db.get_value(
-            "Sales Invoice", ref.reference_name, ["custom_sap_docentry", "is_return"]
-        ) or (None, 0)
-        if cint(is_return) or not docentry:
-            unmapped.append(ref.reference_name)
-            continue
-        amount, _name = wanted.get(cint(docentry), (0, None))
-        wanted[cint(docentry)] = (amount + flt(ref.allocated_amount), ref.reference_name)
-
-    # Ask SAP what is still open before applying anything. A single line
-    # naming a settled invoice makes SAP reject the ENTIRE payment.
-    state = {}
-    if wanted:
-        try:
-            state = _sap_invoice_state(wanted)
-        except Exception as e:
-            # Reading failed — post the allocation as ERPNext has it
-            # rather than silently changing where the money goes.
-            log_sap("Push", "Warning", "IncomingPayments", doc.doctype, doc.name, message=(
-                f"Could not read invoice status from SAP ({str(e)[:200]}); applying the "
-                "ERPNext allocation unchecked. If SAP rejects it as closed or blocked, "
-                "retry once the read works."))
-
-    invoices, notes = [], list(unmapped and [f"not applied in SAP: {', '.join(unmapped)}"] or [])
-    left = flt(doc.paid_amount)
-    for entry, (amount, name) in wanted.items():
-        info, applied = state.get(entry), amount            # no info: apply as asked
-        if info and info["closed"]:
-            notes.append(f"{name} (SAP {entry}) is closed or cancelled in SAP")
-            continue
-        if info and info["open"] < amount:
-            applied = info["open"]
-            if applied <= 0:
-                notes.append(f"{name} (SAP {entry}) has nothing left owing in SAP")
-                continue
-            notes.append(f"{name} (SAP {entry}) capped to {applied} — only that much is "
-                         f"still open in SAP")
-        if applied > left:
-            # A credit note set off here pays part of the invoice, and SAP
-            # refuses a payment that applies more than was paid.
-            notes.append(f"{name} (SAP {entry}) gets the {left} there is of {applied} — reconcile "
-                         "the rest in SAP with the credit note it was set off against here")
-            applied = left
-        if applied > 0:
-            invoices.append({"DocEntry": entry, "SumApplied": applied, "InvoiceType": "it_Invoice"})
-            left = flt(left - applied, 6)
-
-    if invoices:
-        payload["PaymentInvoices"] = invoices
-
-    # Whatever is not applied — surplus, or an invoice SAP has already
-    # settled — is deliberately left off. SAP then posts the difference
-    # ON ACCOUNT against the customer, which is what a customer paying
-    # more than they were invoiced should produce. Say so, because the
-    # SAP payment will not match the ERPNext allocation line for line.
-    applied_total = sum(flt(line["SumApplied"]) for line in invoices)
-    on_account = flt(doc.paid_amount) - applied_total
-    if on_account > 0.005:
-        notes.append(f"{on_account} left unapplied — SAP posts it on account for "
-                     f"{payload['CardCode']}")
-    if notes:
-        log_sap("Push", "Warning", "IncomingPayments", doc.doctype, doc.name,
-                message=("Payment {0}: ".format(doc.name) + "; ".join(notes)))
-
-    return payload
-
-
-register(Flow(
-    doctype="Payment Entry",
-    label="Incoming Payment",
-    endpoint=lambda doc: "IncomingPayments",
-    build=build_incoming_payment,
-    applies=lambda doc: doc.get("payment_type") == "Receive" and doc.get("party_type") == "Customer",
-    automatic=lambda doc: integration_enabled("push_incoming_payments"),
-    blocked=lambda doc: None if integration_enabled("push_incoming_payments") else _switched_off(doc.doctype),
-    filters={"docstatus": 1, "payment_type": "Receive", "party_type": "Customer"},
-    find=lambda doc: f"Remarks eq {odata_text(origin_text(doc.name))}",
-))
 
 
 # ------------------------------------------------------ expense as JV
@@ -933,11 +770,14 @@ register(Flow(
     endpoint=lambda doc: _voucher_entity(),
     build=build_expense_voucher,
     automatic=lambda doc: integration_enabled("push_expense_journals"),
-    blocked=lambda doc: None if integration_enabled("push_expense_journals") else _switched_off(doc.doctype),
+    blocked=lambda doc: switched_off("push_expense_journals", doc.doctype),
     filters={"status": "Posted"},
     # A voucher is a draft: SAP offers no way to list them, so one whose
     # answer was lost is left for a person to look for ("Check in SAP").
     cancels=False,
+    take_back=("SAP lets nobody take back a journal voucher from outside: look for 'SalesPro {name}' among the "
+               "journal vouchers there and remove it or, if it has been posted, reverse its journal entry. "
+               "Then press 'Removed in SAP' here."),
 ))
 
 
@@ -955,3 +795,8 @@ def on_document_cancel(doc, method=None):
 def on_field_expense_posted(doc):
     """Called from field_expense.make_journal_entry after posting."""
     queue_send(doc)
+
+
+def on_field_expense_cancelled(doc):
+    """Called from field_expense when the journal it was posted with is cancelled."""
+    queue_cancel(doc)

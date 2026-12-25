@@ -10,7 +10,8 @@ def create_outward_gate_pass_from_delivery_note(doc, method):
     if not frappe.db.exists("DocType", "Outward Gate Pass"):
         return
 
-    if doc.docstatus == 1:
+    # The goods of one copied from SAP have left already.
+    if doc.docstatus == 1 and not doc.get("custom_from_sap"):
         frappe.msgprint("Creating Outward Gate Pass")
 
         # Create the Outward Gate Pass document

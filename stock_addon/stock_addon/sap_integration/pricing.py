@@ -247,6 +247,20 @@ class _Run:
             units[_key(row.get("ItemCode"))] = (priced, holds[priced] / holds[kept] if known else None)
         return units
 
+    @cached_property
+    def unit_names(self):
+        """{SAP's number for a unit: its name here}"""
+        here = {_key(name): name for name in frappe.get_all("UOM", pluck="name")}
+        return {number: here[_key(name)] for number, name in _uom_maps(self.client)[0].items()
+                if _key(name) in here}
+
+    @cached_property
+    def conversions(self):
+        """{(item, unit): how many stock units it holds}"""
+        return {(row.parent, row.uom): flt(row.conversion_factor) for row in frappe.get_all(
+            "UOM Conversion Detail", filters={"parenttype": "Item"},
+            fields=["parent", "uom", "conversion_factor"])}
+
     def unit(self, item_code):
         """(the unit its prices are in, how many stock units that holds: None
         when SAP's group does not say, and no price can be worked out)."""
@@ -261,6 +275,14 @@ ITEM_PRICE_KEY = ("uom", "valid_from", "valid_upto", "customer", "supplier",
 
 # On the Item Price written beside a special price: the rule it belongs to.
 SPECIAL_PRICE_FIELD = "custom_sap_special_price"
+
+
+def _price_per_unit():
+    """Whether an Item Price here keeps a unit of its own. Where ERPNext puts
+    the item's stock unit on every one, the price of a carton would be charged
+    for a piece."""
+    field = frappe.get_meta("Item Price").get_field("uom")
+    return bool(field and (not field.fetch_from or cint(field.fetch_if_empty)))
 
 
 def _same_key(row, wanted, skip=()):
@@ -324,8 +346,11 @@ class _ItemPrices:
     def same_rate(self, row, rate):
         return flt(row.price_list_rate, self.precision) == flt(rate, self.precision)
 
-    def write(self, item, price_list, rate):
-        """The price of an item on a list, for everybody. Says what it did."""
+    def write(self, item, price_list, rate, uom=None, only_change=False):
+        """The price of an item on a list, for everybody. Says what it did.
+
+        `uom`: the price of that unit, not of the one it is kept in.
+        `only_change`: one that is not here is not wanted either."""
         # uom is NOT ours to leave blank. Item Price declares
         # fetch_from = item_code.stock_uom, and frappe applies that in
         # _validate_links() — which insert() calls BEFORE the validate that
@@ -333,7 +358,7 @@ class _ItemPrices:
         # the item's stock UOM, and looking one up as blank never matches it:
         # we insert, and ERPNext throws on the duplicate we just failed to
         # find. Ask for the same value it will fetch.
-        wanted = {"uom": item.stock_uom, "packing_unit": 0}
+        wanted = {"uom": uom or item.stock_uom, "packing_unit": 0}
         # valid_from defaults to Today, so a row written on any earlier run
         # carries that run's date, and matching on it would add a fresh row
         # every day. Where there are several the latest is the one in force:
@@ -347,7 +372,10 @@ class _ItemPrices:
             if self.same_rate(row, rate):
                 return "unchanged"
             return self.change(row, price_list_rate=flt(rate))
-        return self.run.attempt(f"{item.name} on {price_list}", self.add, item, price_list, rate)
+        if only_change:
+            return "unchanged"
+        return self.run.attempt(f"{item.name} on {price_list}", self.add, item, price_list, rate,
+                                **({"uom": uom} if uom else {}))
 
     def change(self, row, **values):
         frappe.db.set_value("Item Price", row.name, values, update_modified=False)
@@ -561,6 +589,10 @@ def sync_item_prices(run):
 
     prices = _ItemPrices(run, customer=("is", "not set"), price_list=("in", list(set(run.price_lists.values()))))
     done, foreign = Counter(), Counter()
+    per_unit = integration_enabled("sync_uom_prices")
+    if per_unit and not _price_per_unit():
+        per_unit = False
+        run.trouble.append("prices per unit: this ERPNext keeps every Item Price in the item's stock unit")
     for row in run.priced_items:
         item = run.item(row.get("ItemCode"))
         if not item:
@@ -589,6 +621,8 @@ def sync_item_prices(run):
                 foreign[currency, price_list] += 1
                 continue
             done[prices.write(item, price_list, price / holds)] += 1
+            if per_unit:
+                _unit_prices(run, prices, item, price_list, price / holds, entry, done)
     frappe.db.commit()
     detail = "".join(
         f", {number} left out (priced in {currency}; '{price_list}' is kept in {run.currencies.get(price_list)} here)"
@@ -597,6 +631,23 @@ def sync_item_prices(run):
         detail += f", {done['no item']} items not in ERPNext"
     return (f"item prices: {done['added']} added, {done['updated']} price changes, "
             f"{done['unchanged']} already correct, {done['unpriced']} skipped (no price on that list){detail}")
+
+
+def _unit_prices(run, prices, item, price_list, rate, entry, done):
+    """What SAP charges for a carton, where that is not twelve times a piece.
+
+    ERPNext works the rest out by itself. A row written for each would only be
+    one more to keep in step.
+    """
+    for line in entry.get("UoMPrices") or []:
+        price, unit = flt(line.get("Price")), run.unit_names.get(line.get("UoMEntry"))
+        holds = run.conversions.get((item.name, unit))
+        if price <= 0 or not holds or unit == item.stock_uom:
+            continue
+        if line.get("Currency") and line.get("Currency") != run.currencies.get(price_list):
+            continue
+        ordinary = abs(price - rate * holds) < 0.01 * max(1, holds)
+        done[prices.write(item, price_list, price, uom=unit, only_change=ordinary)] += 1
 
 
 # ------------------------------- 1. special prices, 3. period and volume
@@ -905,7 +956,7 @@ def sync_pricing():
     if not integration_enabled():
         return _("SAP integration is disabled — enable it in SAP Integration Settings first.")
 
-    with single_flight("pricing") as lock:
+    with single_flight("pricing", fresh=True) as lock:
         if not lock.acquired:
             return _("A pricing sync is already running — try again in a moment.")
         return _sync_pricing()

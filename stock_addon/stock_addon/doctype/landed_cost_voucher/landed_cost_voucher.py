@@ -5,6 +5,8 @@ from frappe import _
 
 @frappe.whitelist()
 def create_purchase_invoice_from_landed_cost_voucher_taxes(doc, method):
+    if doc.get("custom_from_sap"):
+        return      # copied from SAP, and so is what the supplier charged for it
     # Group the charge rows by supplier so each supplier gets exactly ONE
     # Purchase Invoice; every charge stays as its own tax line inside it.
     supplier_charges = {}

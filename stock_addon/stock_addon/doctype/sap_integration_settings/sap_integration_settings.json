@@ -4,6 +4,7 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
+  "tab_main",
   "enabled",
   "section_connection",
   "service_layer_url",
@@ -80,12 +81,68 @@
   "column_break_match_check",
   "match_check_days",
   "match_check_tolerance",
+  "match_all_accounts",
   "section_mapping",
   "warehouse_mappings",
   "section_tax_mapping",
-  "tax_mappings"
+  "tax_mappings",
+  "tab_modules",
+  "modules_intro",
+  "section_more_partners",
+  "push_customers",
+  "sync_suppliers",
+  "push_suppliers",
+  "supplier_code_prefix",
+  "default_supplier_group",
+  "sync_interval_suppliers",
+  "column_break_more_partners",
+  "sync_partner_details",
+  "sync_payment_terms",
+  "sync_credit_limits",
+  "sync_blocked_partners",
+  "section_more_items",
+  "sync_all_items",
+  "sync_blocked_items",
+  "column_break_more_items",
+  "sync_item_barcodes",
+  "sync_uom_prices",
+  "section_more_selling",
+  "pull_sap_deliveries",
+  "column_break_more_selling",
+  "pull_sap_credit_notes",
+  "section_stock",
+  "stock_transfers",
+  "goods_movements",
+  "column_break_stock",
+  "stock_counts",
+  "section_buying",
+  "purchase_orders",
+  "goods_receipts",
+  "column_break_buying",
+  "supplier_invoices",
+  "landed_costs",
+  "section_money",
+  "supplier_payments",
+  "deposits",
+  "pull_account_payments",
+  "manual_journals",
+  "column_break_money",
+  "sync_chart_of_accounts",
+  "sync_cost_centres",
+  "sync_exchange_rates",
+  "sync_fixed_assets",
+  "section_production",
+  "bills_of_materials",
+  "production_orders",
+  "column_break_production",
+  "production_entries"
  ],
  "fields": [
+  {
+   "fieldname": "tab_main",
+   "fieldtype": "Tab Break",
+   "label": "Connection, Masters and Selling"
+  },
   {
    "default": "0",
    "description": "Master switch — nothing is pushed or pulled while this is off.",
@@ -510,8 +567,8 @@
   },
   {
    "default": "0",
-   "depends_on": "pull_sap_invoices",
-   "description": "Leave OFF. In this flow SAP's delivery note is what takes the goods out of stock, so a pulled invoice that also moved stock would relieve the same goods twice. Tick it only where SAP invoices without delivering first.",
+   "depends_on": "eval:doc.pull_sap_invoices && !doc.pull_sap_deliveries",
+   "description": "Leave OFF. In this flow SAP's delivery note is what takes the goods out of stock, so a pulled invoice that also moved stock would relieve the same goods twice. Tick it only where SAP invoices without delivering first. It is not needed once 'Pull Deliveries and Returns' is on under All Modules: then an invoice moves stock here exactly when it did in SAP.",
    "fieldname": "pull_invoice_updates_stock",
    "fieldtype": "Check",
    "label": "Pulled Invoices Move Stock"
@@ -554,7 +611,7 @@
    "fieldtype": "Check",
    "label": "Compare With SAP Every Night",
    "default": "1",
-   "description": "Compares invoices, credit notes, payments, customer balances, van stock and cash and bank balances with SAP, and lists every difference in a SAP Match Check. It changes nothing on either side. 'Compare With SAP' above runs it at once."
+   "description": "Compares invoices, credit notes, payments, customer balances, van stock and cash and bank balances with SAP, and lists every difference in a SAP Match Check. Supplier invoices, payments and balances are compared too once they are switched on under All Modules. It changes nothing on either side. 'Compare With SAP' above runs it at once."
   },
   {
    "fieldname": "match_check_emails",
@@ -582,6 +639,13 @@
    "description": "In company currency, for rounding. Stock has to match exactly."
   },
   {
+   "fieldname": "match_all_accounts",
+   "fieldtype": "Check",
+   "label": "Compare Every Account",
+   "default": "0",
+   "description": "Also the accounts that are not cash or bank: sales, stock, VAT, expenses. Switch it on once everything that is booked in one system reaches the other, or it lists what was never meant to agree."
+  },
+  {
    "fieldname": "section_mapping",
    "fieldtype": "Section Break",
    "label": "Warehouse Mapping"
@@ -604,12 +668,330 @@
    "fieldtype": "Table",
    "label": "Tax Mappings",
    "options": "SAP Tax Mapping"
+  },
+  {
+   "fieldname": "tab_modules",
+   "fieldtype": "Tab Break",
+   "label": "All Modules"
+  },
+  {
+   "fieldname": "modules_intro",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Everything on this tab is off until you switch it on. Switch on one part, watch it for a day in the SAP Integration Log and the SAP Match Check, then switch on the next. A good order: chart of accounts and cost centres, all items, suppliers, stock, purchasing, banking, journals, production.</p><p class=\"text-muted\"><b>SAP to ERPNext</b>: entered in SAP, copied here. <b>ERPNext to SAP</b>: entered here, copied to SAP. <b>Both Ways</b>: entered in either, and the other gets a copy. A document belongs to the system it was entered in: correct or cancel it there. From SAP comes what is new from the moment you switch it on; 'Pull SAP Documents' brings the recent ones before that.</p>"
+  },
+  {
+   "description": "Something changed on both sides at the same time: SAP's version is kept.",
+   "fieldname": "section_more_partners",
+   "fieldtype": "Section Break",
+   "label": "Customers and Suppliers"
+  },
+  {
+   "default": "0",
+   "description": "A customer made here gets a CardCode and goes to SAP straight away.",
+   "fieldname": "push_customers",
+   "fieldtype": "Check",
+   "label": "Send New and Changed Customers to SAP"
+  },
+  {
+   "default": "0",
+   "description": "On the same schedule as the other masters.",
+   "fieldname": "sync_suppliers",
+   "fieldtype": "Check",
+   "label": "Sync Suppliers From SAP"
+  },
+  {
+   "default": "0",
+   "fieldname": "push_suppliers",
+   "fieldtype": "Check",
+   "label": "Send New and Changed Suppliers to SAP"
+  },
+  {
+   "fieldname": "supplier_code_prefix",
+   "fieldtype": "Data",
+   "label": "Supplier Code Prefix",
+   "default": "S",
+   "description": "For the CardCode of a supplier made here (S -> S00001)."
+  },
+  {
+   "fieldname": "default_supplier_group",
+   "fieldtype": "Link",
+   "label": "Default Supplier Group",
+   "options": "Supplier Group"
+  },
+  {
+   "fieldname": "sync_interval_suppliers",
+   "fieldtype": "Int",
+   "label": "Suppliers Every (Minutes)",
+   "default": "5",
+   "description": "Blank or 0 means 5."
+  },
+  {
+   "fieldname": "column_break_more_partners",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "For whichever of the two is synced.",
+   "fieldname": "sync_partner_details",
+   "fieldtype": "Check",
+   "label": "Addresses, Phones, Email and TIN"
+  },
+  {
+   "default": "0",
+   "fieldname": "sync_payment_terms",
+   "fieldtype": "Check",
+   "label": "Payment Terms"
+  },
+  {
+   "default": "0",
+   "description": "ERPNext then refuses a sale that takes a customer above the limit SAP has for them.",
+   "fieldname": "sync_credit_limits",
+   "fieldtype": "Check",
+   "label": "Credit Limits"
+  },
+  {
+   "default": "0",
+   "description": "Blocked in SAP: disabled here, so nothing more can be sold to or bought from them.",
+   "fieldname": "sync_blocked_partners",
+   "fieldtype": "Check",
+   "label": "Blocked Customers and Suppliers"
+  },
+  {
+   "fieldname": "section_more_items",
+   "fieldtype": "Section Break",
+   "label": "Items and Prices"
+  },
+  {
+   "default": "0",
+   "description": "Raw materials, packaging and other items that are not for sale come too. Needed for purchasing and production.",
+   "fieldname": "sync_all_items",
+   "fieldtype": "Check",
+   "label": "Sync All Items"
+  },
+  {
+   "default": "0",
+   "description": "Blocked in SAP: disabled here.",
+   "fieldname": "sync_blocked_items",
+   "fieldtype": "Check",
+   "label": "Blocked Items"
+  },
+  {
+   "fieldname": "column_break_more_items",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "sync_item_barcodes",
+   "fieldtype": "Check",
+   "label": "Barcodes"
+  },
+  {
+   "default": "0",
+   "description": "A price SAP keeps for the carton comes as the carton's price.",
+   "fieldname": "sync_uom_prices",
+   "fieldtype": "Check",
+   "label": "Prices per Unit"
+  },
+  {
+   "description": "Invoices and payments made in SAP are on the first tab.",
+   "fieldname": "section_more_selling",
+   "fieldtype": "Section Break",
+   "label": "Deliveries and Credit Notes Made in SAP"
+  },
+  {
+   "default": "0",
+   "description": "They take the goods out of the warehouse here. An invoice for one of them then moves no stock; one that SAP made without a delivery takes its goods out itself, as it does there.",
+   "fieldname": "pull_sap_deliveries",
+   "fieldtype": "Check",
+   "label": "Pull Deliveries and Returns"
+  },
+  {
+   "fieldname": "column_break_more_selling",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "pull_sap_credit_notes",
+   "fieldtype": "Check",
+   "label": "Pull Credit Notes"
+  },
+  {
+   "description": "Before switching this on: press 'Take Stock Balances From SAP', check the drafts it makes, and submit them. From then on every movement keeps the two the same.",
+   "fieldname": "section_stock",
+   "fieldtype": "Section Break",
+   "label": "Stock"
+  },
+  {
+   "default": "Off",
+   "description": "Every warehouse in the Warehouse Mapping is then kept here, whatever Receipt Mode says. Van transfers keep coming as they do.",
+   "fieldname": "stock_transfers",
+   "fieldtype": "Select",
+   "label": "Transfers Between Stores",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "default": "Off",
+   "description": "Goods Receipts and Goods Issues in SAP: Material Receipt, Material Issue and Repack here.",
+   "fieldname": "goods_movements",
+   "fieldtype": "Select",
+   "label": "Goods In and Out",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "fieldname": "column_break_stock",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Off",
+   "description": "Inventory Postings in SAP, Stock Reconciliation here. Either way it is the differences that travel: goods in for what was over, goods out for what was missing. Stock counted in one of the two and moved in the other then still ends up the same.",
+   "fieldname": "stock_counts",
+   "fieldtype": "Select",
+   "label": "Stock Counts",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "fieldname": "section_buying",
+   "fieldtype": "Section Break",
+   "label": "Purchasing"
+  },
+  {
+   "default": "Off",
+   "fieldname": "purchase_orders",
+   "fieldtype": "Select",
+   "label": "Purchase Orders",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "default": "Off",
+   "description": "Goods Receipt POs and Goods Returns in SAP: Purchase Receipt here. They bring the goods in.",
+   "fieldname": "goods_receipts",
+   "fieldtype": "Select",
+   "label": "Goods Receipts",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "fieldname": "column_break_buying",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Off",
+   "description": "A/P Invoices and A/P Credit Memos.",
+   "fieldname": "supplier_invoices",
+   "fieldtype": "Select",
+   "label": "Supplier Invoices",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "default": "Off",
+   "description": "Freight, duty and clearing added to what the goods cost.",
+   "fieldname": "landed_costs",
+   "fieldtype": "Select",
+   "label": "Landed Costs",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "fieldname": "section_money",
+   "fieldtype": "Section Break",
+   "label": "Banking and Accounts"
+  },
+  {
+   "default": "Off",
+   "description": "Also money paid back to a customer or received from a supplier.",
+   "fieldname": "supplier_payments",
+   "fieldtype": "Select",
+   "label": "Supplier Payments",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "default": "Off",
+   "description": "A Deposit in SAP: here a Journal Entry from the van's cash account to the bank, as the Van Banking Report reads it.",
+   "fieldname": "deposits",
+   "fieldtype": "Select",
+   "label": "Van Cash Banked",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "default": "0",
+   "description": "SAP payments that are for no customer or supplier, such as rent and bank charges. They come as Journal Entries.",
+   "fieldname": "pull_account_payments",
+   "fieldtype": "Check",
+   "label": "Pull Payments Made to an Account"
+  },
+  {
+   "default": "Off",
+   "description": "Only those people type in. All others belong to a document, which is copied as itself.",
+   "fieldname": "manual_journals",
+   "fieldtype": "Select",
+   "label": "Journal Entries",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "fieldname": "column_break_money",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "Makes the accounts SAP has and this site has not. Those already here are never renamed or moved.",
+   "fieldname": "sync_chart_of_accounts",
+   "fieldtype": "Check",
+   "label": "Sync Chart of Accounts"
+  },
+  {
+   "default": "0",
+   "fieldname": "sync_cost_centres",
+   "fieldtype": "Check",
+   "label": "Sync Cost Centres"
+  },
+  {
+   "default": "0",
+   "fieldname": "sync_exchange_rates",
+   "fieldtype": "Check",
+   "label": "Sync Exchange Rates"
+  },
+  {
+   "default": "0",
+   "description": "Once a day: every asset with what it cost and is still worth in SAP's books. SAP runs the depreciation.",
+   "fieldname": "sync_fixed_assets",
+   "fieldtype": "Check",
+   "label": "Sync Fixed Assets"
+  },
+  {
+   "fieldname": "section_production",
+   "fieldtype": "Section Break",
+   "label": "Production"
+  },
+  {
+   "default": "Off",
+   "fieldname": "bills_of_materials",
+   "fieldtype": "Select",
+   "label": "Bills of Materials",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "default": "Off",
+   "description": "Work Orders here.",
+   "fieldname": "production_orders",
+   "fieldtype": "Select",
+   "label": "Production Orders",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
+  },
+  {
+   "fieldname": "column_break_production",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Off",
+   "description": "Issues and receipts for a production order. They move the stock. Where SAP takes the materials out and the goods made are entered here, switch on 'Allow Continuous Material Consumption' in Manufacturing Settings: ERPNext then leaves out what has been used already.",
+   "fieldname": "production_entries",
+   "fieldtype": "Select",
+   "label": "Materials Used and Goods Made",
+   "options": "Off\nSAP to ERPNext\nERPNext to SAP\nBoth Ways"
   }
  ],
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-23 12:00:00.000000",
+ "modified": "2026-12-24 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock Addon",
  "name": "SAP Integration Settings",

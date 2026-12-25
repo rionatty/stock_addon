@@ -14,14 +14,15 @@ success/failure is recorded in the "SAP Integration Log" doctype via
 """
 
 import json
-from urllib.parse import urljoin
+import zlib
+from urllib.parse import quote, urljoin
 
 import requests
 import urllib3
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import add_to_date, cint, now_datetime
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -39,6 +40,8 @@ class SAPError(frappe.ValidationError):
     # True when SAP answered and the answer was no; asking again later will
     # not change it. Otherwise SAP was not there to answer.
     refused = False
+    # The HTTP status it answered with, where it answered.
+    status = None
 
 
 class SAPUnsure(SAPError):
@@ -91,6 +94,14 @@ def odata_text(value):
     return "'{0}'".format(str(value).replace("'", "''"))
 
 
+def odata_key(value):
+    """A key as it stands between the brackets of a resource path."""
+    if isinstance(value, int):
+        return str(value)
+    # A code can hold a slash or a #, which would end the path there.
+    return quote(odata_text(value), safe="'")
+
+
 def is_cancelled(row):
     """A cancelled SAP document, or the opposite one SAP raised to cancel it.
 
@@ -127,11 +138,17 @@ class single_flight:
     processes: without this they both pass the "does it exist?" check and
     both try to create the same master. Used as a context manager —
     ``acquired`` is False when another run already holds the lock.
+
+    `fresh`: for a run that saves what it does as it goes. A transaction sees
+    the database as it was when it began to read, and the minute's job reads
+    long before it gets here. Without a new one it would not see what the run
+    before it has brought in, and bring it in a second time.
     """
 
-    def __init__(self, key, seconds=600):
+    def __init__(self, key, seconds=600, fresh=False):
         self.key = f"sap_sync_lock:{key}"
         self.seconds = seconds
+        self.fresh = fresh
         self.acquired = False
 
     def __enter__(self):
@@ -139,12 +156,29 @@ class single_flight:
         # lets two workers both find it free.
         cache = frappe.cache()
         self.acquired = bool(cache.set(cache.make_key(self.key), 1, nx=True, ex=self.seconds))
+        if self.acquired and self.fresh:
+            frappe.db.commit()
         return self
+
+    def extend(self):
+        """Still at it. For work that can take longer than the lock lasts."""
+        cache = frappe.cache()
+        cache.expire(cache.make_key(self.key), self.seconds)
+
+    def until_saved(self):
+        """Hold on to it until what is done under it is saved, or thrown away.
+        Before that nobody else can see it, and would do it again."""
+        self.acquired = False           # leaving the block does not let go of it
+        for ending in (frappe.db.after_commit, frappe.db.after_rollback):
+            ending.add(self._let_go)
 
     def __exit__(self, *exc):
         if self.acquired:
-            frappe.cache().delete_value(self.key)
+            self._let_go()
         return False
+
+    def _let_go(self):
+        frappe.cache().delete_value(self.key)
 
 
 # ------------------------------------------------- round-trip guarding
@@ -236,6 +270,22 @@ def log_sap(direction, status, endpoint, reference_doctype=None,
         frappe.log_error(frappe.get_traceback(), "SAP Integration Log write failed")
 
 
+def log_left_out(entity, problems):
+    """What a reading of SAP's masters left out: one line in the log for all of
+    it, and what to add to the message. The same list once a day only, for
+    these are read every hour and would bury everything else there."""
+    if not problems:
+        return ""
+    text = "\n".join(problems[:200])[:10000]
+    last = frappe.get_all("SAP Integration Log", filters={
+        "direction": "Masters", "status": "Warning", "endpoint": entity, "reference_name": ("is", "not set"),
+        "creation": (">", add_to_date(now_datetime(), days=-1))},
+        fields=["message"], order_by="creation desc", limit=1)
+    if not last or last[0].message != text:
+        log_sap("Masters", "Warning", entity, message=text)
+    return ". " + _("{0} left out — see the SAP Integration Log.").format(len(problems))
+
+
 def _never_sent(error):
     """Whether a failed request certainly never reached SAP.
 
@@ -288,7 +338,8 @@ class SAPClient:
         return self.login()
 
     # ------------------------------------------------------------ requests
-    def request(self, method, endpoint, payload=None, params=None, _retry=True, timeout=25):
+    def request(self, method, endpoint, payload=None, params=None, _retry=True, timeout=25,
+                headers=None):
         # SAP's link to the next page is a whole path on some versions
         # ("/b1s/v1/Items?$skip=20") and a bare one on others.
         url = urljoin(f"{self.base_url}/", endpoint)
@@ -300,7 +351,7 @@ class SAPClient:
                 json=payload,
                 params=params,
                 cookies=cookies,
-                headers={"Prefer": "odata.maxpagesize=500"},
+                headers={"Prefer": "odata.maxpagesize=500", **(headers or {})},
                 verify=False,
                 # An unreachable SAP should fail quickly. Failures are sent
                 # again later, so a short timeout costs nothing.
@@ -314,7 +365,7 @@ class SAPClient:
         if resp.status_code == 401 and _retry:
             self.login()
             return self.request(method, endpoint, payload=payload, params=params,
-                                _retry=False, timeout=timeout)
+                                _retry=False, timeout=timeout, headers=headers)
         if resp.status_code >= 400:
             message = f"{method} {endpoint} failed ({resp.status_code}): {resp.text[:1000]}"
             # 4xx is SAP saying no. 5xx is a server or proxy falling over,
@@ -322,6 +373,7 @@ class SAPClient:
             refused = resp.status_code < 500
             error = (SAPError if refused or method == "GET" else SAPUnsure)(message)
             error.refused = refused
+            error.status = resp.status_code
             raise error
         if resp.status_code == 204 or not resp.content:
             return {}
@@ -339,9 +391,45 @@ class SAPClient:
     def post(self, endpoint, payload):
         return self.request("POST", endpoint, payload=payload)
 
-    def cancel(self, endpoint, docentry):
+    def cancel(self, endpoint, docentry, action="Cancel"):
         """Cancel one document in SAP, the way its Cancel menu does."""
-        return self.request("POST", f"{endpoint}({cint(docentry)})/Cancel")
+        return self.request("POST", f"{endpoint}({cint(docentry)})/{action}")
+
+    def get_one(self, endpoint, key, select=None):
+        """One record by its key, or None where SAP has no such record."""
+        try:
+            return self.get(f"{endpoint}({odata_key(key)})",
+                            params={"$select": select} if select else None)
+        except SAPError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    def patch(self, endpoint, key, payload, replace_lists=False):
+        """Change one record. SAP changes only what is named here; a list is
+        added to, unless `replace_lists` says it is the whole of it."""
+        return self.request(
+            "PATCH", f"{endpoint}({odata_key(key)})", payload=payload,
+            headers={"B1S-ReplaceCollectionsOnPatch": "true"} if replace_lists else None)
+
+    def query(self, name, text):
+        """The rows of an SQL query, for what no entity shows: how much of a
+        batch is in which warehouse, for one.
+
+        SAP runs only queries that were saved there first, and only on tables
+        it allows. Raises where this install has none of it: it came with
+        version 10.0 FP 2011 and needs an authorization of its own.
+        """
+        # The text is part of the name, so a query that changes here is a new
+        # one there and never the old one by mistake.
+        code = f"SalesPro_{name}_{zlib.crc32(text.encode()):08x}"
+        try:
+            return self.get_all(f"SQLQueries({odata_key(code)})/List")
+        except SAPError as e:
+            if e.status not in (400, 404):
+                raise
+        self.post("SQLQueries", {"SqlCode": code, "SqlName": f"SalesPro {name}", "SqlText": text})
+        return self.get_all(f"SQLQueries({odata_key(code)})/List")
 
     def get_all(self, endpoint, params=None, max_pages=2000):
         """GET with odata paging — follows odata.nextLink and returns the

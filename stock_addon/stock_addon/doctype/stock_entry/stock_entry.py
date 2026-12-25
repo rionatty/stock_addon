@@ -10,6 +10,9 @@ def set_cost_center_to_child_items(doc, method):
 
 def get_expense_account(doc, method):
     """Set expense account from Stock Entry Type custom_account field"""
+    # Copied from SAP: it is on the account SAP booked it to.
+    if doc.get("custom_from_sap") and all(item.get("expense_account") for item in doc.items):
+        return
     try:
         if not getattr(doc, "stock_entry_type", None):
             frappe.msgprint("Stock Entry Type is not set")

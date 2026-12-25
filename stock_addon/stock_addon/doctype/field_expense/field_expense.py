@@ -66,12 +66,24 @@ class FieldExpense(Document):
 		self.total_amount = sum(flt(r.amount) for r in self.expense_items)
 
 	def set_status(self):
-		if self.journal_entry:
+		cancelled = self.journal_entry and flt(
+			frappe.db.get_value("Journal Entry", self.journal_entry, "docstatus")
+		) == 2
+		if self.journal_entry and not cancelled:
 			self.status = "Posted"
-		elif self.status == "Cancelled":
+		elif cancelled or self.status == "Cancelled":
 			self.status = "Cancelled"
 		else:
 			self.status = "Draft"
+
+
+def on_journal_cancelled(doc, method=None):
+	"""on_cancel of a Journal Entry: the expense it posted is taken back with it."""
+	for name in frappe.get_all("Field Expense", filters={"journal_entry": doc.name}, pluck="name"):
+		expense = frappe.get_doc("Field Expense", name)
+		expense.db_set("status", "Cancelled")
+		from stock_addon.stock_addon.sap_integration.transactions import on_field_expense_cancelled
+		on_field_expense_cancelled(expense)
 
 
 @frappe.whitelist()
@@ -135,6 +147,8 @@ def make_journal_entry(source_name):
 	)
 
 	je.flags.ignore_permissions = True
+	# SAP gets the expense itself, as a voucher: not this journal as well.
+	je.flags.for_field_expense = True
 	je.insert()
 	je.submit()
 

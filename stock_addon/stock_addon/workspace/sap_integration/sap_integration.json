@@ -1,6 +1,6 @@
 {
  "charts": [],
- "content": "[{\"id\":\"hdr_sap\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Sales Pro Field \\u2194 SAP B1</b></span>\",\"col\":12}},{\"id\":\"sc_settings\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"SAP Integration Settings\",\"col\":3}},{\"id\":\"sc_log\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"SAP Integration Log\",\"col\":3}},{\"id\":\"sc_monitor\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Sync Monitor\",\"col\":3}},{\"id\":\"sc_match\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"SAP Match Check\",\"col\":3}},{\"id\":\"sc_mr\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Van Stock Requests\",\"col\":3}},{\"id\":\"sc_si\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Sales Invoices\",\"col\":3}},{\"id\":\"sc_pay\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Incoming Payments\",\"col\":3}},{\"id\":\"sc_fe\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Field Expenses\",\"col\":3}},{\"id\":\"sc_cust\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Customers\",\"col\":3}},{\"id\":\"sc_items\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Items\",\"col\":3}},{\"id\":\"sp_sap1\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"hdr_sap_cards\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Integration Flows</b></span>\",\"col\":12}},{\"id\":\"card_push\",\"type\":\"card\",\"data\":{\"card_name\":\"Push to SAP\",\"col\":4}},{\"id\":\"card_masters_sap\",\"type\":\"card\",\"data\":{\"card_name\":\"Masters from SAP\",\"col\":4}},{\"id\":\"card_setup_sap\",\"type\":\"card\",\"data\":{\"card_name\":\"Setup & Monitoring\",\"col\":4}}]",
+ "content": "[{\"id\": \"hdr_sap\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>ERPNext \\u2194 SAP Business One</b></span>\", \"col\": 12}}, {\"id\": \"sc_settings\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"SAP Integration Settings\", \"col\": 3}}, {\"id\": \"sc_log\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"SAP Integration Log\", \"col\": 3}}, {\"id\": \"sc_monitor\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Sync Monitor\", \"col\": 3}}, {\"id\": \"sc_match\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"SAP Match Check\", \"col\": 3}}, {\"id\": \"sc_mr\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Van Stock Requests\", \"col\": 3}}, {\"id\": \"sc_si\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Sales Invoices\", \"col\": 3}}, {\"id\": \"sc_pay\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Incoming Payments\", \"col\": 3}}, {\"id\": \"sc_fe\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Field Expenses\", \"col\": 3}}, {\"id\": \"sc_cust\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Customers\", \"col\": 3}}, {\"id\": \"sc_items\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Items\", \"col\": 3}}, {\"id\": \"sp_sap1\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"hdr_sap_cards\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>What Travels</b></span>\", \"col\": 12}}, {\"id\": \"card_selling\", \"type\": \"card\", \"data\": {\"card_name\": \"Selling\", \"col\": 4}}, {\"id\": \"card_purchasing\", \"type\": \"card\", \"data\": {\"card_name\": \"Purchasing\", \"col\": 4}}, {\"id\": \"card_stock\", \"type\": \"card\", \"data\": {\"card_name\": \"Stock\", \"col\": 4}}, {\"id\": \"card_production\", \"type\": \"card\", \"data\": {\"card_name\": \"Production\", \"col\": 4}}, {\"id\": \"card_money\", \"type\": \"card\", \"data\": {\"card_name\": \"Banking and Accounts\", \"col\": 4}}, {\"id\": \"card_masters_sap\", \"type\": \"card\", \"data\": {\"card_name\": \"Masters from SAP\", \"col\": 4}}, {\"id\": \"card_setup_sap\", \"type\": \"card\", \"data\": {\"card_name\": \"Setup & Monitoring\", \"col\": 4}}]",
  "creation": "2026-08-26 08:00:00.000000",
  "custom_blocks": [],
  "docstatus": 0,
@@ -15,11 +15,31 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Push to SAP",
-   "link_count": 4,
+   "label": "Selling",
+   "link_count": 5,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Customer",
+   "link_count": 0,
+   "link_to": "Customer",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sales Order",
+   "link_count": 0,
+   "link_to": "Sales Order",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
   },
   {
    "hidden": 0,
@@ -34,6 +54,94 @@
   {
    "hidden": 0,
    "is_query_report": 0,
+   "label": "Delivery Note",
+   "link_count": 0,
+   "link_to": "Delivery Note",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Payment (Payment Entry)",
+   "link_count": 0,
+   "link_to": "Payment Entry",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Purchasing",
+   "link_count": 5,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Supplier",
+   "link_count": 0,
+   "link_to": "Supplier",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Purchase Order",
+   "link_count": 0,
+   "link_to": "Purchase Order",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Goods Receipt (Purchase Receipt)",
+   "link_count": 0,
+   "link_to": "Purchase Receipt",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Supplier Invoice (Purchase Invoice)",
+   "link_count": 0,
+   "link_to": "Purchase Invoice",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Landed Cost Voucher",
+   "link_count": 0,
+   "link_to": "Landed Cost Voucher",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Stock",
+   "link_count": 3,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
    "label": "Van Stock Request (Material Request)",
    "link_count": 0,
    "link_to": "Material Request",
@@ -44,7 +152,85 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Incoming Payment (Payment Entry)",
+   "label": "Stock Entry",
+   "link_count": 0,
+   "link_to": "Stock Entry",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Stock Count (Stock Reconciliation)",
+   "link_count": 0,
+   "link_to": "Stock Reconciliation",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Production",
+   "link_count": 3,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Bill of Materials (BOM)",
+   "link_count": 0,
+   "link_to": "BOM",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Production Order (Work Order)",
+   "link_count": 0,
+   "link_to": "Work Order",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Materials Used and Goods Made (Stock Entry)",
+   "link_count": 0,
+   "link_to": "Stock Entry",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Banking and Accounts",
+   "link_count": 3,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Van Cash Banked (Journal Entry)",
+   "link_count": 0,
+   "link_to": "Journal Entry",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Supplier Payment (Payment Entry)",
    "link_count": 0,
    "link_to": "Payment Entry",
    "link_type": "DocType",
@@ -65,7 +251,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Masters from SAP",
-   "link_count": 3,
+   "link_count": 7,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -83,9 +269,49 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Customer",
+   "label": "Item Price",
    "link_count": 0,
-   "link_to": "Customer",
+   "link_to": "Item Price",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Account",
+   "link_count": 0,
+   "link_to": "Account",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Cost Center",
+   "link_count": 0,
+   "link_to": "Cost Center",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Currency Exchange",
+   "link_count": 0,
+   "link_to": "Currency Exchange",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Asset",
+   "link_count": 0,
+   "link_to": "Asset",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -150,7 +376,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-23 12:00:00.000000",
+ "modified": "2026-12-25 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock Addon",
  "name": "SAP Integration",

@@ -55,6 +55,10 @@ frappe.ui.form.on("SAP Integration Settings", {
 		if (frm.doc.enabled) {
 			frm.add_custom_button(__("Sync Items"), () => call("sync_items_now", "Syncing items from SAP"), __("Masters"));
 			frm.add_custom_button(__("Sync Customers"), () => call("sync_customers_now", "Syncing customers from SAP"), __("Masters"));
+			frm.add_custom_button(__("Sync Suppliers"), () => call("sync_suppliers_now", "Syncing suppliers from SAP"), __("Masters"));
+			frm.add_custom_button(__("Sync Accounts and Cost Centres"), () => report("sync_accounts_now", "Syncing accounts, cost centres and exchange rates from SAP"), __("Masters"));
+			frm.add_custom_button(__("Sync Fixed Assets"), () => call("sync_assets_now", "Syncing fixed assets from SAP"), __("Masters"));
+			frm.add_custom_button(__("Sync Bills of Materials"), () => call("sync_bills_of_materials_now", "Syncing bills of materials from SAP"), __("Masters"));
 			frm.add_custom_button(__("Sync Taxes"), () => call("sync_taxes_now", "Syncing tax codes from SAP"), __("Masters"));
 			frm.add_custom_button(__("Sync Currencies"), () => call("sync_currencies_now", "Syncing currencies from SAP"), __("Masters"));
 			frm.add_custom_button(__("Sync Pricing"), () => call("sync_pricing_now", "Syncing pricing from SAP"), __("Masters"));
@@ -111,7 +115,13 @@ frappe.ui.form.on("SAP Integration Settings", {
 					__("Pull")
 				);
 			}, __("Transactions"));
-			frm.add_custom_button(__("Pull SAP Documents"), () => report("pull_documents_now", "Pulling invoices and payments from SAP"), __("Transactions"));
+			frm.add_custom_button(__("Pull SAP Documents"), () => report("pull_documents_now", "Pulling documents from SAP"), __("Transactions"));
+			frm.add_custom_button(__("Take Stock Balances From SAP"), () => {
+				frappe.confirm(
+					__("This compares every mapped warehouse with SAP and makes <b>draft</b> Stock Reconciliations for the differences. Nothing changes until you submit them. Continue?"),
+					() => report("take_balances_now", "Taking stock balances from SAP")
+				);
+			}, __("Transactions"));
 			frm.add_custom_button(__("Send Pending to SAP"), () => call("push_pending_now", "Sending pending documents to SAP"), __("Transactions"));
 			frm.add_custom_button(__("Retry Failed Pushes"), () => call("retry_failed_now", "Retrying failed pushes"), __("Transactions"));
 			frm.add_custom_button(__("Sync Monitor"), () => frappe.set_route("query-report", "SAP Sync Monitor"));

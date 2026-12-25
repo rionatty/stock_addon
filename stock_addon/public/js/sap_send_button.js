@@ -10,15 +10,18 @@
 
 	const METHODS = "stock_addon.stock_addon.sap_integration.transactions.";
 
-	// doctype -> is this document one that SAP would accept?
-	// Mirrors the flows registered in sap_integration/transactions.py.
-	const GOES_TO_SAP = {
-		"Sales Invoice": () => true,
-		"Sales Order": () => true,
-		"Material Request": (doc) => doc.material_request_type === "Material Transfer",
-		"Payment Entry": (doc) => doc.payment_type === "Receive" && doc.party_type === "Customer",
-		"Field Expense": (doc) => doc.status === "Posted",
-	};
+	// Whatever can have something to do with SAP. Which of them go there, and
+	// whether that is switched on, comes with the document from the server
+	// (sending.show_on_form).
+	const PARTNERS = ["Customer", "Supplier"];
+	const DOCTYPES = [
+		...PARTNERS,
+		"Sales Order", "Delivery Note", "Sales Invoice", "Material Request", "Payment Entry", "Field Expense",
+		"Purchase Order", "Purchase Receipt", "Purchase Invoice", "Landed Cost Voucher",
+		"Stock Entry", "Stock Reconciliation",
+		"BOM", "Work Order",
+		"Journal Entry",
+	];
 
 	const escape = (text) => frappe.utils.escape_html(text || "");
 
@@ -46,55 +49,84 @@
 
 	function show_state(frm) {
 		const doc = frm.doc;
-		const number = escape(doc.custom_sap_docnum || doc.custom_sap_docentry || "?");
-		const cancelled = doc.docstatus === 2;
-		switch (doc.custom_sap_sync_status) {
+		const status = doc.custom_sap_sync_status;
+		const partner = PARTNERS.includes(frm.doctype);
+		const expense = frm.doctype === "Field Expense";
+		// An expense is not submitted: it goes with its Journal Entry.
+		const cancelled = doc.docstatus === 2 || (expense && doc.status === "Cancelled");
+		const number = doc.custom_sap_docnum || doc.custom_sap_docentry;
+		const there = partner
+			? __("business partner {0}", [escape(doc.custom_sap_cardcode || "?")])
+			// A voucher is a draft over there, and SAP does not number those.
+			: expense && !number ? __("a journal voucher") : __("document {0}", [escape(number || "?")]);
+
+		if (status === "Synced" && partner) return;         // its code says it all
+		if (status === "Synced" && frm.doctype === "BOM")
+			// SAP has one for an item, and it is no document.
+			return headline(frm, cancelled
+				? __("Cancelled here only. SAP keeps this bill of materials for {0} until another BOM is the default here.", [escape(doc.item)])
+				: __("This is SAP's bill of materials for {0}.", [escape(doc.item)]));
+
+		switch (status) {
 			case "Pending":
 				return headline(frm, cancelled ? __("Being cancelled in SAP.") : __("On its way to SAP."));
 			case "Synced":
 				if (cancelled && doc.custom_from_sap)
-					return headline(frm, __("Cancelled here only. It was entered in SAP as document {0} and has to be cancelled there.", [number]));
+					return headline(frm, __("Cancelled here only. It was entered in SAP as {0} and has to be cancelled there.", [there]));
 				if (cancelled)
-					return headline(frm, __("Cancelled here only. It still stands in SAP as document {0}.", [number]));
+					return headline(frm, __("Cancelled here only. It still stands in SAP as {0}.", [there]));
 				if (doc.custom_from_sap)
-					return headline(frm, __("Entered in SAP as document {0} and copied here.", [number]));
-				return headline(frm, __("In SAP as document {0}", [number]));
+					return headline(frm, __("Entered in SAP as {0} and copied here.", [there]));
+				return headline(frm, __("In SAP as {0}", [there]));
 			case "Failed":
 				if (cancelled) return;
-				return headline(frm, __("Not in SAP yet: the last try failed. It is sent again by itself for about a week."), true);
+				return headline(frm, partner || frm.doctype === "BOM"
+					? __("SAP does not have this as it is here: the last try to send it failed. It is sent again by itself for about a week.")
+					: __("Not in SAP yet: the last try failed. It is sent again by itself for about a week."), true);
 			case "Check in SAP":
 				return headline(frm, __("This may be in SAP already: the connection was lost before SAP answered. Look for {0} there before sending it again.", [escape(doc.name)]), true);
 			case "Cancelled":
 				return headline(frm, __("Cancelled, and nothing of it is left open in SAP."));
 			case "Cancel Failed":
-				return headline(frm, __("Cancelled here, but still standing in SAP as document {0}.", [number]), true);
+				return headline(frm, __("Cancelled here, but still standing in SAP as {0}.", [there]), true);
 			case "Cancelled in SAP":
-				return headline(frm, __("SAP has cancelled its document {0}, but this one still stands.", [number]), true);
+				return headline(frm, __("SAP has cancelled its {0}, but this one still stands.", [there]), true);
 		}
 	}
 
 	function add_buttons(frm) {
 		const doc = frm.doc;
 		const status = doc.custom_sap_sync_status;
-		if (doc.custom_from_sap) return;
+		const sap = (doc.__onload || {}).sap;
+		// What SAP entered is SAP's. A BOM from there is ours again once it was
+		// changed here, and then it can fail like any other.
+		if (!sap || (doc.custom_from_sap && status !== "Failed")) return;
 
+		if (sap.remove) {
+			frm.add_custom_button(__("Removed in SAP"), () =>
+				frappe.confirm(
+					__("Has the journal voucher for {0} been removed in SAP or, if it was posted there, its journal entry reversed?", [escape(doc.name)]),
+					() => run(frm, "mark_removed", {}, __("Saving..."))
+				), __("SAP"));
+			return;
+		}
 		if (doc.docstatus === 2) {
-			if (["Synced", "Cancel Failed", "Pending"].includes(status)) {
+			if (sap.cancel && ["Synced", "Cancel Failed", "Pending"].includes(status)) {
 				frm.add_custom_button(__("Cancel in SAP"), () =>
 					run(frm, "cancel_document", {}, __("Cancelling in SAP...")), __("SAP"));
 			}
 			return;
 		}
-		if (doc.docstatus !== 1 && frm.doctype !== "Field Expense") return;
+		if (!sap.send) return;
 
 		const send = (force) => run(frm, "push_document", { force }, __("Sending to SAP..."));
 		if (["Synced", "Cancelled in SAP", "Cancelled"].includes(status)) {
 			frm.add_custom_button(__("Resend to SAP"), () =>
 				frappe.confirm(
 					// A journal voucher is a draft over there, and SAP cannot be asked for it.
-					frm.doctype === "Field Expense"
-						? __("Sending {0} again makes a <b>second</b> journal voucher in SAP. Only do this if the first one was removed there. Continue?", [escape(doc.name)])
-						: __("SAP is asked first whether it still has {0}. If it does, nothing is sent. If its copy was cancelled, a new one is made. Continue?", [escape(doc.name)]),
+					sap.asks
+						? __("SAP is asked first what it has of {0}. Only what is missing there, or was cancelled there, is sent. Continue?", [escape(doc.name)])
+						: __("Sending {0} again makes a <b>second</b> one in SAP. Only do this if the first one was removed there. Continue?", [escape(doc.name)]),
 					() => send(1)
 				), __("SAP"));
 		} else if (status === "Check in SAP") {
@@ -110,13 +142,16 @@
 		}
 	}
 
-	Object.entries(GOES_TO_SAP).forEach(([doctype, goes]) => {
+	DOCTYPES.forEach((doctype) => {
 		frappe.ui.form.on(doctype, {
 			refresh(frm) {
-				if (frm.is_new() || !goes(frm.doc)) return;
-				if (frm.doc.docstatus === 0 && doctype !== "Field Expense") return;
+				if (frm.is_new() || (frm.meta.is_submittable && frm.doc.docstatus === 0)) return;
 				show_state(frm);
 				add_buttons(frm);
+			},
+			after_cancel(frm) {
+				// The answer to a cancellation does not say what the form may offer.
+				if (frm.doc.custom_sap_sync_status) frm.reload_doc();
 			},
 		});
 	});

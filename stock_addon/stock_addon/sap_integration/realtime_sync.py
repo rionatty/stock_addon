@@ -12,6 +12,7 @@ so there is exactly ONE such job, and it drives every stream:
     van transfers   SAP StockTransfers    -> Stock Entry
     invoices        SAP Invoices          -> Sales Invoice
     payments        SAP IncomingPayments  -> Payment Entry
+    and the other kinds of document that are switched on (pulling.streams)
 
 and, every five minutes, what SAP has cancelled or closed.
 
@@ -132,25 +133,21 @@ def _run(label, poller, stopped):
 
 
 def _poll_transfers():
-    if not integration_enabled("pull_van_transfers"):
-        return
-    from stock_addon.stock_addon.sap_integration.stock_pull import pull_van_transfers
-    pull_van_transfers(triggered_by="scheduler")
+    from stock_addon.stock_addon.sap_integration.stock_pull import pull_van_transfers, wanted
+    if wanted():
+        pull_van_transfers(triggered_by="scheduler")
 
 
 def _poll_documents():
     from stock_addon.stock_addon.sap_integration import document_pull
     document_pull.poll_documents()
     # After the invoices, never before: an order closed here cannot take one.
-    if integration_enabled("pull_cancellations") and _once_every("sap_cancellations", 300):
+    if integration_enabled("pull_cancellations") and document_pull.once_every("sap_cancellations", 300):
         document_pull.cancel_what_sap_did()
         document_pull.close_finished_orders()
-
-
-def _once_every(key, seconds):
-    """True once per period, across every worker."""
-    cache = frappe.cache()
-    return bool(cache.set(cache.make_key(f"sap_every:{key}"), 1, nx=True, ex=seconds))
+    if document_pull.once_every("sap_closing", 900):
+        from stock_addon.stock_addon.sap_integration.production import close_what_was_closed_here
+        close_what_was_closed_here()
 
 
 # ----------------------------------------------------------- diagnosis
@@ -248,10 +245,12 @@ def sync_health():
         (_("Send again what failed"), "auto_resend"),
     ):
         lines.append("  {0}: {1}".format(label, _("ON") if cint(settings.get(field)) else _("off")))
+    lines += [f"  {label}: {value}" for label, value in _modules(settings)]
+    from stock_addon.stock_addon.sap_integration.pulling import POSITIONS, streams
+    from stock_addon.stock_addon.sap_integration.stock_pull import wanted
     if not cint(settings.get("enabled")):
         blockers.append(_("'Enable SAP Integration' is off — nothing is pushed or pulled."))
-    elif not any(cint(settings.get(f)) for f in
-                 ("pull_van_transfers", "pull_sap_invoices", "pull_sap_payments")):
+    elif not wanted() and not any(stream.on() for stream in streams()):
         blockers.append(_("Every pull switch is off, so the job runs and finds nothing to do."))
 
     lines.append("")
@@ -259,6 +258,8 @@ def sync_health():
     lines.append(_("  Transfers checked up to DocEntry: {0}").format(cint(settings.get("last_transfer_checked")) or _("not started")))
     lines.append(_("  Invoices checked up to DocEntry: {0}").format(cint(settings.get("last_invoice_docentry")) or _("not started")))
     lines.append(_("  Payments checked up to DocEntry: {0}").format(cint(settings.get("last_payment_docentry")) or _("not started")))
+    lines += [_("  {0} checked up to: {1}").format(row.entity, row.docentry) for row in frappe.get_all(
+        POSITIONS, fields=["entity", "docentry"], order_by="entity asc")]
 
     # 4. what SAP has actually been saying
     lines.append("")
@@ -281,6 +282,18 @@ def sync_health():
         [_("Nothing is blocking the live sync. If documents are still not arriving, the "
            "last log entries above say what SAP answered.")]
     return "\n".join(verdict + [""] + lines)
+
+
+def _modules(settings):
+    """What is switched on of the second tab: [(label, value)]."""
+    fields = settings.meta.fields
+    after = next(at for at, field in enumerate(fields) if field.fieldname == "tab_modules")
+    for field in fields[after:]:
+        value = settings.get(field.fieldname)
+        if field.fieldtype == "Check" and cint(value):
+            yield _(field.label), _("ON")
+        elif field.fieldtype == "Select" and value and value != "Off":
+            yield _(field.label), _(value)
 
 
 def _humanise(seconds):

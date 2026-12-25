@@ -243,6 +243,61 @@ fixtures = [
                     "Customer-custom_sap_salesperson",
                     "Stock Entry-custom_sap_docentry",
                     "Account-custom_sap_gl_account",
+                    # SAP: the other modules
+                    "Customer-custom_sap_sync_status",
+                    "Customer-custom_sap_agreed",
+                    "Supplier-custom_sap_cardcode",
+                    "Supplier-custom_sap_sync_status",
+                    "Supplier-custom_sap_agreed",
+                    "Address-custom_sap_address_name",
+                    "Payment Terms Template-custom_sap_group_number",
+                    "Item-custom_sap_blocked",
+                    "Cost Center-custom_sap_cost_centre",
+                    "Cost Center-custom_sap_dimension",
+                    "Stock Entry-custom_sap_docnum",
+                    "Stock Entry-custom_sap_sync_status",
+                    "Stock Entry-custom_from_sap",
+                    "Delivery Note-custom_sap_sync_status",
+                    "Delivery Note-custom_sap_docentry",
+                    "Delivery Note-custom_sap_docnum",
+                    "Delivery Note-custom_from_sap",
+                    "Stock Reconciliation-custom_sap_sync_status",
+                    "Stock Reconciliation-custom_sap_docentry",
+                    "Stock Reconciliation-custom_sap_docnum",
+                    "Stock Reconciliation-custom_from_sap",
+                    "Purchase Order-custom_sap_sync_status",
+                    "Purchase Order-custom_sap_docentry",
+                    "Purchase Order-custom_sap_docnum",
+                    "Purchase Order-custom_from_sap",
+                    "Purchase Receipt-custom_sap_sync_status",
+                    "Purchase Receipt-custom_sap_docentry",
+                    "Purchase Receipt-custom_sap_docnum",
+                    "Purchase Receipt-custom_from_sap",
+                    "Purchase Invoice-custom_sap_sync_status",
+                    "Purchase Invoice-custom_sap_docentry",
+                    "Purchase Invoice-custom_sap_docnum",
+                    "Purchase Invoice-custom_from_sap",
+                    "Landed Cost Voucher-custom_sap_sync_status",
+                    "Landed Cost Voucher-custom_sap_docentry",
+                    "Landed Cost Voucher-custom_sap_docnum",
+                    "Landed Cost Voucher-custom_from_sap",
+                    "Journal Entry-custom_sap_sync_status",
+                    "Journal Entry-custom_sap_docentry",
+                    "Journal Entry-custom_sap_docnum",
+                    "Journal Entry-custom_from_sap",
+                    "BOM-custom_sap_sync_status",
+                    "BOM-custom_sap_docentry",
+                    "BOM-custom_sap_docnum",
+                    "BOM-custom_from_sap",
+                    "Work Order-custom_sap_sync_status",
+                    "Work Order-custom_sap_docentry",
+                    "Work Order-custom_sap_docnum",
+                    "Work Order-custom_from_sap",
+                    "Sales Invoice Item-custom_sap_line",
+                    "Delivery Note Item-custom_sap_line",
+                    "Purchase Order Item-custom_sap_line",
+                    "Purchase Receipt Item-custom_sap_line",
+                    "Purchase Invoice Item-custom_sap_line",
                     # Sales Pro mobile app custom fields
                     "Sales Person-custom_mapped_warehouse",
                     "Sales Person-custom_serving_warehouse",
@@ -304,23 +359,70 @@ override_doctype_class = {
 # assignment silently replaces the first and Frappe only sees the last one.
 
 doc_events = {
+    # SAP: a document goes there when it is submitted, and is cancelled there
+    # when it is cancelled here, where SAP Integration Settings says so. One
+    # that takes the place of a cancelled one is a new document to SAP.
+    # onload tells the form which SAP buttons to show.
+    "Purchase Order": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
+    },
     "Purchase Receipt": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         # "validate": "stock_addon.stock_addon.api.get_last_purchase_details_custom",
         "on_submit": [
             "stock_addon.stock_addon.doctype.purchase_receipt.purchase_receipt.create_lc",
             "stock_addon.stock_addon.doctype.purchase_receipt.purchase_receipt.create_outward_gate_pass_from_purchase_receipt",
-            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins"
+            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
         ],
         "on_cancel": [
-            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins"
+            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
         ]
     },
+    "Purchase Invoice": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
+    },
+    "Journal Entry": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": [
+            # An expense is posted by its journal, and taken back with it.
+            "stock_addon.stock_addon.doctype.field_expense.field_expense.on_journal_cancelled",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
+        ],
+    },
+    "BOM": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_update_after_submit": "stock_addon.stock_addon.sap_integration.production.on_bom_changed",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
+    },
+    "Work Order": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
+        "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
+    },
     "Stock Entry": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         "on_submit": [
-            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins"
+            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
         ],
         "on_cancel": [
-            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins"
+            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
         ],
         "validate": [
             "stock_addon.stock_addon.doctype.stock_entry.stock_entry.set_cost_center_to_child_items",
@@ -334,17 +436,24 @@ doc_events = {
         ]
     },
     "Stock Reconciliation": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         "on_submit": [
-            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins"
+            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
         ],
         "on_cancel": [
-            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins"
+            "stock_addon.stock_addon.doctype.bin.bin.recalc_impacted_bins",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
         ]
     },
     "Delivery Note": {
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         "on_submit": "stock_addon.stock_addon.doctype.delivery_note.delivery_note.create_outward_gate_pass_from_delivery_note",
     },
     "Material Request": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         "validate": "stock_addon.stock_addon.doctype.material_request.material_request.calculate_total_qty",
         # The app posts van requests as drafts — submit them on arrival if
         # Stock Addon Settings asks for it.
@@ -354,9 +463,17 @@ doc_events = {
         "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Landed Cost Voucher": {
-        "on_submit": "stock_addon.stock_addon.doctype.landed_cost_voucher.landed_cost_voucher.create_purchase_invoice_from_landed_cost_voucher_taxes",
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
+        "on_submit": [
+            "stock_addon.stock_addon.doctype.landed_cost_voucher.landed_cost_voucher.create_purchase_invoice_from_landed_cost_voucher_taxes",
+            "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
+        ],
+        "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Sales Invoice": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         "before_validate": "stock_addon.stock_addon.doc_events.sales_invoice.keep_the_price_on_the_receipt",
         "validate": [
             "stock_addon.stock_addon.doc_events.sales_invoice.validate",
@@ -368,12 +485,16 @@ doc_events = {
         "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Payment Entry": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         "validate": "stock_addon.stock_addon.doc_events.geo.set_location_map",
         # SAP: incoming customer payments push on submit
         "on_submit": "stock_addon.stock_addon.sap_integration.transactions.on_document_submit",
         "on_cancel": "stock_addon.stock_addon.sap_integration.transactions.on_document_cancel",
     },
     "Sales Order": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.sending.start_afresh",
         "validate": "stock_addon.stock_addon.doc_events.geo.set_location_map",
         # The app posts orders as drafts — submit them on arrival if
         # Stock Addon Settings asks for it.
@@ -393,11 +514,33 @@ doc_events = {
         "validate": "stock_addon.stock_addon.doc_events.geo.set_location_map",
     },
     "Customer": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
         # coordinates where the customer was registered -> a map, and the
         # fixed end of the line drawn on their documents
         "validate": "stock_addon.stock_addon.doc_events.geo.set_location_map",
-        # made from a lead: keep its sales person and its SAP CardCode
-        "after_insert": "stock_addon.stock_addon.sap_integration.leads.on_customer_insert",
+        # SAP: a new customer gets its CardCode before it gets a name
+        "before_insert": "stock_addon.stock_addon.sap_integration.partners.before_partner_insert",
+        "autoname": "stock_addon.stock_addon.sap_integration.partners.name_partner",
+        "after_insert": [
+            # made from a lead: keep its sales person and its SAP CardCode
+            "stock_addon.stock_addon.sap_integration.leads.on_customer_insert",
+            "stock_addon.stock_addon.sap_integration.partners.on_partner_insert",
+        ],
+        "on_update": "stock_addon.stock_addon.sap_integration.partners.on_partner_update",
+    },
+    "Supplier": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
+        "before_insert": "stock_addon.stock_addon.sap_integration.partners.before_partner_insert",
+        "autoname": "stock_addon.stock_addon.sap_integration.partners.name_partner",
+        "after_insert": "stock_addon.stock_addon.sap_integration.partners.on_partner_insert",
+        "on_update": "stock_addon.stock_addon.sap_integration.partners.on_partner_update",
+    },
+    # Their addresses and phones are part of them in SAP.
+    "Address": {
+        "on_update": "stock_addon.stock_addon.sap_integration.partners.on_detail_update",
+    },
+    "Contact": {
+        "on_update": "stock_addon.stock_addon.sap_integration.partners.on_detail_update",
     },
     "Sales Person": {
         # On creation, auto-provision a Cost Center + Warehouse named after
@@ -405,6 +548,7 @@ doc_events = {
         "after_insert": "stock_addon.stock_addon.doc_events.sales_person.after_insert",
     },
     "Field Expense": {
+        "onload": "stock_addon.stock_addon.sap_integration.sending.show_on_form",
         # Not submittable: "auto-submit" here means raising its Journal
         # Entry, which is what posts it and sends it to SAP.
         "after_insert": "stock_addon.stock_addon.doc_events.auto_submit.after_insert",

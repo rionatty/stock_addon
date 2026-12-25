@@ -1,12 +1,17 @@
 # Copyright (c) 2026, mohtashim and contributors
 # For license information, please see license.txt
 
-"""SAP B1 → ERPNext van stock pull.
+"""SAP B1 → ERPNext stock transfers.
 
 Watches SAP Inventory Transfers (the warehouse team executing the van
 request in SAP). Any transfer that moves stock into or out of a warehouse
 mapped as a VAN is mirrored into ERPNext as a submitted Stock Entry, so the
 Sales Pro app shows what is really on the van.
+
+With "Transfers Between Stores" coming from SAP, every mapped warehouse is
+kept in step and not only the vans: a transfer between two of them is a
+Material Transfer here, and one that has a single end here a receipt or an
+issue. Receipt Mode has no say then.
 
 What the Stock Entry is depends on the direction, and on Receipt Mode in
 SAP Integration Settings:
@@ -41,20 +46,32 @@ from stock_addon.stock_addon.sap_integration.connection import (
     integration_enabled,
     log_sap,
     odata_text,
+    origin_reference,
+    pushed_from_here,
     single_flight,
 )
+from stock_addon.stock_addon.sap_integration.directions import from_sap
 from stock_addon.stock_addon.sap_integration.pulling import (
     NOTHING_YET,
     Skip,
+    enter,
     get_mark,
     newest_docentry,
     poll,
     scan,
     set_mark,
 )
+from stock_addon.stock_addon.sap_integration.sending import SYNCED
 
 MARK = "last_transfer_checked"       # how far the live sync has got
 FLOOR = "last_transfer_docentry"     # what the button does not reach below
+# Behind the remark of a transfer sent to SAP, on the one that takes it back.
+TAKEN_BACK = "cancelled"
+
+
+def wanted():
+    """Whether transfers are brought in at all: the vans', or everybody's."""
+    return integration_enabled("pull_van_transfers") or from_sap("stock_transfers")
 
 
 # The posted stock transfer (OWTR) is "StockTransfers" on most B1
@@ -160,7 +177,7 @@ def fill_batch_dates():
     """Give the batches already here the expiry date SAP has for them.
 
     Daily. Returns how many were filled in."""
-    if not integration_enabled("pull_van_transfers"):
+    if not integration_enabled():
         return 0
     waiting = frappe.get_all(
         "Batch", filters={"expiry_date": ("is", "not set"), "disabled": 0},
@@ -200,6 +217,7 @@ class _Transfers:
         mappings = settings.warehouse_mappings or []
         self.warehouses = {m.sap_warehouse_code: m.erpnext_warehouse for m in mappings}
         self.vans = {m.sap_warehouse_code for m in mappings if cint(m.is_van_warehouse)}
+        self.all_stores = from_sap("stock_transfers")
 
     def import_one(self, transfer):
         """One SAP transfer, as far as it moves stock onto or off a van."""
@@ -209,11 +227,13 @@ class _Transfers:
             if movement:
                 movements.setdefault(movement, []).append(line)
         if not movements:
-            raise Skip(_("does not touch a van"))
+            raise Skip(_("not in a warehouse kept here") if self.all_stores else _("does not touch a van"))
 
         docentry = str(cint(transfer.get("DocEntry")))
         if frappe.db.exists("Stock Entry", {"custom_sap_docentry": docentry}):
             raise Skip(_("already here"))
+        if self._sent_from_here(transfer, docentry):
+            raise Skip(_("originated in ERPNext"))
         by_hand = self._moved_by_hand(transfer)
         if by_hand:
             raise Skip(_("already moved here by {0}").format(by_hand))
@@ -229,12 +249,31 @@ class _Transfers:
     def _movement(self, line, transfer):
         source = line.get("FromWarehouseCode") or transfer.get("FromWarehouse")
         target = line.get("WarehouseCode") or transfer.get("ToWarehouse")
+        if self.all_stores:
+            if source == target:
+                return None
+            here = (source in self.warehouses, target in self.warehouses)
+            return {(True, True): TRANSFER, (False, True): RECEIPT, (True, False): ISSUE}.get(here)
         onto, off = target in self.vans, source in self.vans
         if not (onto or off) or source == target:
             return None
         if self.mode == TRANSFER or (onto and off):
             return TRANSFER
         return RECEIPT if onto else ISSUE
+
+    def _sent_from_here(self, transfer, docentry):
+        """Whether this one was made here and sent there, or took such a one
+        back.
+
+        Bearing our number is not enough: SAP cancels a transfer by posting
+        the opposite one, which can carry the same remark. The number SAP
+        gave ours tells the two apart."""
+        text = (transfer.get("Comments") or "").strip()
+        name = origin_reference(text)
+        if not name or not frappe.db.exists("Stock Entry", name):
+            return pushed_from_here(_transfer_entity(self.client), docentry, name)
+        held = frappe.db.get_value("Stock Entry", name, "custom_sap_docentry")
+        return text.endswith(TAKEN_BACK) or not held or held == docentry
 
     def _origin(self, transfer):
         """The ERPNext request a transfer was made from, when SAP carried it."""
@@ -265,6 +304,9 @@ class _Transfers:
         entry.posting_date = str(transfer.get("DocDate") or nowdate())[:10]
         entry.set_posting_time = 1
         entry.custom_sap_docentry = docentry
+        entry.custom_sap_docnum = str(transfer.get("DocNum") or "")
+        entry.custom_sap_sync_status = SYNCED
+        entry.custom_from_sap = 1
         # Show where this came from, so the round trip is legible from here
         # rather than only inside SAP.
         origin = self._origin(transfer)
@@ -278,9 +320,7 @@ class _Transfers:
         if not entry.get("items"):
             raise ValueError(f"transfer {transfer.get('DocNum')} has no quantities")
 
-        entry.flags.ignore_permissions = True
-        entry.insert(ignore_permissions=True)
-        entry.submit()
+        enter(entry)
         return entry.name
 
     def _add_line(self, entry, movement, line, transfer):
@@ -324,20 +364,22 @@ class _Transfers:
 
 # ---------------------------------------------------------------- pulling
 def pull_van_transfers(triggered_by="manual"):
-    """Bring in the SAP transfers that touch a van. Returns a sentence.
+    """Bring in the SAP transfers that touch a van, or a store that is kept
+    here as well. Returns a sentence.
 
     By hand it looks back over SAP's recent transfers and tries again
     whatever failed; on the timer it asks only for what is new."""
-    if not integration_enabled("pull_van_transfers"):
+    if not wanted():
         return _("Van transfer pull is disabled in SAP Integration Settings.")
 
     settings = get_settings()
-    if not any(cint(m.is_van_warehouse) for m in settings.warehouse_mappings or []):
+    if not any(cint(m.is_van_warehouse) or from_sap("stock_transfers")
+               for m in settings.warehouse_mappings or []):
         return _("No van warehouses mapped — tick 'Is Van Warehouse' on at least one mapping row.")
 
     # The timer, the button and the app must not work through the same
     # transfers at once.
-    with single_flight("pull:transfers", seconds=300) as lock:
+    with single_flight("pull:transfers", seconds=300, fresh=True) as lock:
         if not lock.acquired:
             return _("A van stock pull is already running — try again in a minute.")
         client = SAPClient(settings)
@@ -354,7 +396,7 @@ def pull_van_transfers(triggered_by="manual"):
         if not get_mark(FLOOR):
             set_mark(FLOOR, get_mark(MARK))
         if triggered_by == "manual":
-            return scan(entity, handle, client, above=get_mark(FLOOR))
+            return scan(entity, handle, client, above=get_mark(FLOOR), created=created)
         return _("{0} new van transfers").format(created)
 
 
@@ -395,7 +437,7 @@ def pull_now():
     """
     if frappe.session.user in ("Guest", None):
         raise frappe.PermissionError
-    if not integration_enabled("pull_van_transfers"):
+    if not wanted():
         return {"ok": False, "message": _("Van stock pull is switched off.")}
     return {"ok": True, "message": pull_van_transfers(triggered_by="on-demand")}
 
@@ -440,7 +482,8 @@ def preview_transfers(limit=10):
         if already:
             verdict = _("already pulled as {0}").format(already)
         elif not touches_van:
-            verdict = _("does not touch a van")
+            verdict = (_("not in a warehouse kept here") if transfers.all_stores
+                       else _("does not touch a van"))
         elif entry <= mark:
             verdict = _("not here — use 'Pull From DocEntry' with {0}, or see the log for why it failed").format(entry)
         else:
@@ -550,7 +593,7 @@ def pull_from_docentry(docentry):
     entity = _transfer_entity(client)
     if not entity:
         frappe.throw(_("No stock-transfer entity found on this SAP install."))
-    with single_flight("pull:transfers", seconds=600) as lock:
+    with single_flight("pull:transfers", seconds=600, fresh=True) as lock:
         if not lock.acquired:
             frappe.throw(_("A van stock pull is running — try again in a minute."))
         start = docentry - 1 or NOTHING_YET

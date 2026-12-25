@@ -3,12 +3,11 @@
 
 """SAP B1 → ERPNext master data sync.
 
-- Items:      /Items (sales items, optionally limited to given SAP item
-              group codes). item_code == SAP ItemCode, so transaction
-              push needs no item mapping at all.
-- Customers:  /BusinessPartners (CardType cCustomer). SAP CardCode is
-              stored on Customer.custom_sap_cardcode; currency and the
-              SAP sales person are carried over.
+- Items:      /Items (what is sold or, where that is switched on, raw
+              materials and everything else as well; optionally limited
+              to given SAP item group codes). item_code == SAP ItemCode,
+              so transaction push needs no item mapping at all.
+- Customers and suppliers: see partners.py.
 - Sales Persons: /SalesPersons — created in ERPNext if missing so the
               customer's route/rep is visible.
 """
@@ -24,6 +23,7 @@ from stock_addon.stock_addon.sap_integration.connection import (
     integration_enabled,
     log_sap,
 )
+from stock_addon.stock_addon.sap_integration.directions import BOTH, FROM_SAP, OFF, direction
 
 
 def _bool(sap_value):
@@ -252,24 +252,93 @@ def _apply_uom_conversions(item_code, stock_uom, group_entry, inventory_uom_entr
 
 # --------------------------------------------------------------- items
 def sync_items():
-    with single_flight("items") as lock:
+    with single_flight("items", fresh=True) as lock:
         if not lock.acquired:
             return _("An item sync is already running — try again in a moment.")
         return _sync_items()
 
 
+class _Barcodes:
+    """The barcodes SAP has on its items. Only ever added: one that somebody
+    put on an item here may be on the shelf already."""
+
+    def __init__(self, wanted, entry_to_code):
+        self.wanted, self.units, self.added, self.taken = wanted, entry_to_code, 0, []
+        self.of, self.count = {}, {}
+        for row in frappe.get_all("Item Barcode", fields=["barcode", "parent"]) if wanted else ():
+            self.of[row.barcode] = row.parent
+            self.count[row.parent] = self.count.get(row.parent, 0) + 1
+
+    def add(self, item, row):
+        if not self.wanted:
+            return
+        lines = row.get("ItemBarCodeCollection") or [{"BarCode": row.get("BarCode")}]
+        for line in lines:
+            barcode = (line.get("BarCode") or "").strip()
+            holder = self.of.get(barcode)
+            if not barcode or holder == item:
+                continue
+            if holder:
+                # ERPNext has one item to a barcode. SAP does not mind two.
+                self.taken.append(f"{barcode}: on {holder} and, in SAP, on {item}")
+                continue
+            self.count[item] = self.count.get(item, 0) + 1
+            unit = self.units.get(line.get("UoMEntry"))
+            frappe.get_doc({
+                "doctype": "Item Barcode", "parenttype": "Item", "parentfield": "barcodes",
+                "parent": item, "idx": self.count[item], "barcode": barcode,
+                "uom": _ensure_uom(unit) if unit else None,
+            }).insert(ignore_permissions=True)
+            self.of[barcode] = item
+            self.added += 1
+            frappe.clear_document_cache("Item", item)
+
+
+def _item_changes(row, current, name, group, all_kinds, follow_blocks):
+    """What SAP says differently about an item that is here already."""
+    changes = {}
+    if current.item_name != name:
+        changes["item_name"] = name
+    # SAP is the master: whenever its group resolves, it wins —
+    # but never re-home on a failed resolution (fallback)
+    if group and current.item_group != group:
+        changes["item_group"] = group
+    if all_kinds:
+        for field, prop in (("is_sales_item", "SalesItem"), ("is_purchase_item", "PurchaseItem")):
+            if cint(current[field]) != _bool(row.get(prop)):
+                changes[field] = int(_bool(row.get(prop)))
+    if follow_blocks:
+        from stock_addon.stock_addon.sap_integration.partners import is_blocked
+        if is_blocked(row):
+            if not cint(current.disabled):
+                changes.update(disabled=1, custom_sap_blocked=1)
+        elif cint(current.custom_sap_blocked):
+            # Only what SAP blocked. One disabled by somebody here stays so.
+            changes.update(disabled=0, custom_sap_blocked=0)
+    return changes
+
+
 def _sync_items():
+    from stock_addon.stock_addon.sap_integration.partners import is_blocked
+
     settings = get_settings()
     client = SAPClient(settings)
+    all_kinds = integration_enabled("sync_all_items")
+    follow_blocks = integration_enabled("sync_blocked_items")
+    with_barcodes = integration_enabled("sync_item_barcodes")
 
-    filters = ["SalesItem eq 'tYES'"]
+    # A fixed asset is an item too over there, and is not one here.
+    filters = ["ItemType ne 'itFixedAssets'" if all_kinds else "SalesItem eq 'tYES'"]
     group_codes = [c.strip() for c in (settings.sap_item_group_codes or "").split(",") if c.strip()]
     if group_codes:
         group_filter = " or ".join(f"ItemsGroupCode eq {int(c)}" for c in group_codes)
         filters.append(f"({group_filter})")
 
     rows = client.get_all("Items", params={
-        "$select": "ItemCode,ItemName,InventoryUOM,ManageBatchNumbers,ItemsGroupCode,Frozen,Valid,UoMGroupEntry,InventoryUoMEntry,BarCode",
+        "$select": "ItemCode,ItemName,InventoryUOM,ManageBatchNumbers,ItemsGroupCode,Frozen,Valid,"
+                   "FrozenFrom,FrozenTo,ValidFrom,ValidTo,SalesItem,PurchaseItem,InventoryItem,"
+                   "UoMGroupEntry,InventoryUoMEntry,BarCode"
+                   + (",ItemBarCodeCollection" if with_barcodes else ""),
         "$filter": " and ".join(filters),
     })
 
@@ -307,12 +376,16 @@ def _sync_items():
     series_prefixes = [o.split(".")[0] for o in series_options.split("\n") if o.strip()] or ["STO-ITEM-"]
     adopt_by_name, adopt_by_barcode = _adoption_index(series_prefixes)
     created = updated = renamed = conversions = skipped = 0
+    barcodes = _Barcodes(with_barcodes, entry_to_code)
     for row in rows:
-        if row.get("Frozen") == "tYES" or row.get("Valid") == "tNO":
-            continue
         code = row.get("ItemCode")
         name = (row.get("ItemName") or code or "").strip()
         if not code:
+            continue
+        if follow_blocks:
+            if is_blocked(row) and not frappe.db.exists("Item", code):
+                continue
+        elif row.get("Frozen") == "tYES" or row.get("Valid") == "tNO":
             continue
         stock_uom = _ensure_uom(row.get("InventoryUOM"))
         # the item's REAL SAP group, mirrored into ERPNext (fallback: default)
@@ -346,14 +419,10 @@ def _sync_items():
                 exists = frappe.db.exists("Item", code)
 
         if exists:
-            current = frappe.db.get_value("Item", code, ["item_name", "item_group"], as_dict=True)
-            changes = {}
-            if current.item_name != name:
-                changes["item_name"] = name
-            # SAP is the master: whenever its group resolves, it wins —
-            # but never re-home on a failed resolution (fallback)
-            if resolved_group and current.item_group != resolved_group:
-                changes["item_group"] = resolved_group
+            current = frappe.db.get_value(
+                "Item", code, ["item_name", "item_group", "is_sales_item", "is_purchase_item", "disabled",
+                               "custom_sap_blocked"], as_dict=True)
+            changes = _item_changes(row, current, name, resolved_group, all_kinds, follow_blocks)
             if changes:
                 frappe.db.set_value("Item", code, changes, update_modified=False)
                 updated += 1
@@ -361,16 +430,19 @@ def _sync_items():
             # set_name pins the docname to the SAP code, bypassing
             # Item.autoname — so the site's "Item Naming By" setting can
             # never rename synced items again
+            kept = row.get("InventoryItem") != "tNO"        # SAP keeps no stock of a service
             doc = frappe.get_doc({
                 "doctype": "Item",
                 "item_code": code,
                 "item_name": name,
                 "item_group": item_group,
                 "stock_uom": stock_uom,
-                "is_stock_item": 1,
-                "has_batch_no": 1 if _bool(row.get("ManageBatchNumbers")) else 0,
-                "is_sales_item": 1,
+                "is_stock_item": int(kept),
+                "has_batch_no": 1 if kept and _bool(row.get("ManageBatchNumbers")) else 0,
+                "is_sales_item": int(_bool(row.get("SalesItem"))),
             })
+            if all_kinds:
+                doc.is_purchase_item = int(_bool(row.get("PurchaseItem")))
             # set_name pins the docname before autoname can run, so
             # doc.name == doc.item_code == the SAP code, always.
             # A concurrent run that created it a moment ago surfaces as a
@@ -397,10 +469,16 @@ def _sync_items():
                 )
             except Exception:
                 frappe.log_error(frappe.get_traceback(), f"UOM conversion sync failed for {code}")
+        barcodes.add(code, row)
 
     msg = _("Items synced from SAP: {0} created, {1} updated, {2} renamed to their SAP code, "
             "{3} UOM conversions mapped, {4} skipped, {5} scanned").format(
         created, updated, renamed, conversions, skipped, len(rows))
+    if with_barcodes:
+        msg += ", " + _("{0} barcodes added").format(barcodes.added)
+    if barcodes.taken:
+        msg += ". " + _("{0} barcodes left out, because ERPNext allows each on one item only: {1}").format(
+            len(barcodes.taken), "; ".join(barcodes.taken[:10]))
     log_sap("Masters", "Success", "Items", message=msg)
     frappe.db.commit()
     return msg
@@ -426,9 +504,10 @@ def _current_rate(lines):
 
 def sync_taxes():
     """Pull active SAP VAT groups into Settings → Tax Mapping. The back
-    office links each code to an ERPNext Sales Taxes and Charges Template;
-    pushed invoice lines then carry the SAP VatGroup."""
-    with single_flight("taxes") as lock:
+    office links each code to an ERPNext Sales Taxes and Charges Template,
+    or a Purchase one for the VAT on what is bought; invoice lines then
+    carry the SAP VatGroup."""
+    with single_flight("taxes", fresh=True) as lock:
         if not lock.acquired:
             return _("A tax sync is already running — try again in a moment.")
         return _sync_taxes()
@@ -437,12 +516,12 @@ def sync_taxes():
 def _sync_taxes():
     settings = frappe.get_doc("SAP Integration Settings")
     client = SAPClient(settings)
-    rows = client.get_all("VatGroups", params={
-        "$select": "Code,Name,Category,Inactive,VatGroups_Lines",
-        # only output (sales) tax codes — /Invoices rejects input-category
-        # VatGroups, so purchase codes must never be mappable here
-        "$filter": "Category eq 'bovcOutputTax'",
-    })
+    params = {"$select": "Code,Name,Category,Inactive,VatGroups_Lines"}
+    if all(direction(field) == OFF for field in ("purchase_orders", "goods_receipts", "supplier_invoices")):
+        # The codes for what is bought are of no use then, and /Invoices
+        # rejects them.
+        params["$filter"] = "Category eq 'bovcOutputTax'"
+    rows = client.get_all("VatGroups", params=params)
 
     existing = {m.sap_tax_code: m for m in (settings.tax_mappings or [])}
     added = refreshed = 0
@@ -492,7 +571,7 @@ SAP_CARDCODE_MAX = 15
 def _next_code_number(prefix):
     """Continue the sequence from the highest existing <prefix><digits>.
 
-    Leads are scanned as well as customers. A lead keeps its CardCode
+    Leads and suppliers are scanned as well as customers. A lead keeps its CardCode
     when it converts — SAP changes the partner's type rather than making
     a new one — so a code issued to a lead is a code no customer may ever
     be given. Scanning only customers would hand the same code out twice
@@ -500,7 +579,7 @@ def _next_code_number(prefix):
     could explain.
     """
     highest = 0
-    for doctype in ("Customer", "Lead"):
+    for doctype in ("Customer", "Supplier", "Lead"):
         if not frappe.get_meta(doctype).get_field("custom_sap_cardcode"):
             continue
         rows = frappe.db.sql(
@@ -583,7 +662,7 @@ def assign_customer_codes(limit=500):
 def sync_currencies():
     """Pull SAP currencies and make sure each exists and is enabled in
     ERPNext, so customer currencies from SAP always resolve."""
-    with single_flight("currencies") as lock:
+    with single_flight("currencies", fresh=True) as lock:
         if not lock.acquired:
             return _("A currency sync is already running — try again in a moment.")
         return _sync_currencies()
@@ -734,152 +813,16 @@ def _set_customer_sales_team(customer, sales_person):
     return 1
 
 
-# ----------------------------------------------------------- customers
+# ---------------------------------------------- customers and suppliers
 def sync_customers():
-    with single_flight("customers") as lock:
-        if not lock.acquired:
-            return _("A customer sync is already running — try again in a moment.")
-        return _sync_customers()
+    """Every customer in SAP. What the interval runs is partners.tick."""
+    from stock_addon.stock_addon.sap_integration.partners import sync
+    return sync("Customer")
 
 
-def _sync_customers():
-    settings = get_settings()
-    client = SAPClient(settings)
-    sales_person_map = {}
-    try:
-        sales_person_map = sync_sales_persons(client)
-    except Exception:
-        frappe.log_error(frappe.get_traceback(), "SAP SalesPersons sync failed")
-
-    rows = client.get_all("BusinessPartners", params={
-        "$select": "CardCode,CardName,CardType,Currency,SalesPersonCode,Frozen,Valid,GroupCode,PriceListNum",
-        "$filter": "CardType eq 'cCustomer'",
-    })
-
-    # SAP price list number -> ERPNext Price List name. Without this every
-    # customer falls back to Standard Selling regardless of the list they
-    # are on in SAP. A pricing failure must not sink the customer sync.
-    price_list_by_num = {}
-    try:
-        from stock_addon.stock_addon.sap_integration.pricing import _price_list_map
-        price_list_by_num = _price_list_map(client)
-    except Exception:
-        frappe.log_error(frappe.get_traceback(), "SAP price list map fetch failed")
-
-    # real SAP customer groups (Code -> Name), mirrored 1:1 and resolved
-    # once per run (failed creations log once, not once per customer)
-    resolved_bp_groups = {}
-    try:
-        for group_code, group_name in {
-            g.get("Code"): g.get("Name")
-            for g in client.get_all("BusinessPartnerGroups", params={
-                "$select": "Code,Name,Type",
-                "$filter": "Type eq 'bbpgt_CustomerGroup'",
-            })
-        }.items():
-            resolved_bp_groups[group_code] = _ensure_tree_leaf(
-                "Customer Group", "customer_group_name", "parent_customer_group", group_name
-            )
-    except Exception:
-        frappe.log_error(frappe.get_traceback(), "SAP BusinessPartnerGroups fetch failed")
-
-    default_customer_group = settings.default_customer_group or _first_leaf("Customer Group")
-    territory = settings.default_territory or _first_leaf("Territory")
-    renamed = 0
-    reassigned = 0
-
-    created = updated = 0
-    for row in rows:
-        if row.get("Frozen") == "tYES" or row.get("Valid") == "tNO":
-            continue
-        card_code = row.get("CardCode")
-        card_name = (row.get("CardName") or card_code or "").strip()
-        if not card_code or not card_name:
-            continue
-
-        currency = (row.get("Currency") or "").strip()
-        if len(currency) != 3:  # '##' = multi-currency BP — leave default
-            currency = None
-        sales_person = sales_person_map.get(row.get("SalesPersonCode"))
-        resolved_group = resolved_bp_groups.get(row.get("GroupCode"))
-        customer_group = resolved_group or default_customer_group
-        price_list = price_list_by_num.get(row.get("PriceListNum"))
-
-        existing = frappe.db.get_value("Customer", {"custom_sap_cardcode": card_code}, "name")
-        if not existing and frappe.db.exists("Customer", card_name):
-            # adopt a pre-integration customer ONLY if it isn't already
-            # linked to a different SAP card (SAP allows duplicate names)
-            if not frappe.db.get_value("Customer", card_name, "custom_sap_cardcode"):
-                existing = card_name
-
-        # SAP CardCode is the identity — make it the ERPNext docname too.
-        # With Selling Settings "Customer Naming By = Customer Name" the
-        # docname would otherwise be the person's name, which is neither
-        # uniform nor a legal SAP CardCode (OCRD.CardCode is 15 chars).
-        if existing and existing != card_code and not frappe.db.exists("Customer", card_code):
-            try:
-                from frappe.model.rename_doc import rename_doc as _rename_doc
-                _rename_doc(doctype="Customer", old=existing, new=card_code,
-                            ignore_permissions=True, show_alert=False,
-                            rebuild_search=False)
-                existing = card_code
-                renamed += 1
-            except Exception:
-                frappe.log_error(frappe.get_traceback(),
-                                 f"SAP customer rename failed: {existing} -> {card_code}")
-
-        if existing:
-            values = {"customer_name": card_name, "custom_sap_cardcode": card_code}
-            # never clobber a currency that is already set — changing the
-            # billing currency under existing ledger entries breaks postings
-            if currency and not frappe.db.get_value("Customer", existing, "default_currency"):
-                values["default_currency"] = currency
-            if sales_person:
-                values["custom_sap_salesperson"] = sales_person
-            # SAP owns which list a customer is priced on
-            if price_list:
-                values["default_price_list"] = price_list
-            # SAP is the master: whenever its group resolves, it wins —
-            # but never re-home on a failed resolution (fallback)
-            if resolved_group and \
-                    frappe.db.get_value("Customer", existing, "customer_group") != resolved_group:
-                values["customer_group"] = resolved_group
-            frappe.db.set_value("Customer", existing, values, update_modified=False)
-            # SAP is the master where it actually names a rep. Where it
-            # names none (SalesPersonCode -1), whatever is on the customer
-            # stays — an hourly sync must not quietly undo an assignment
-            # made on the Sales Person's Customers tab.
-            if sales_person:
-                reassigned += _set_customer_sales_team(existing, sales_person)
-            updated += 1
-            continue
-
-        doc = frappe.get_doc({
-            "doctype": "Customer",
-            "customer_name": card_name,
-            "customer_type": "Company",
-            "customer_group": customer_group,
-            "territory": territory,
-            "default_currency": currency,
-            "custom_sap_cardcode": card_code,
-            "custom_sap_salesperson": sales_person,
-            "default_price_list": price_list,
-            # the table the app, the Customers tab and Sales Orders read
-            "sales_team": ([{"sales_person": sales_person, "allocated_percentage": 100}]
-                           if sales_person else []),
-        })
-        doc.flags.ignore_mandatory = True
-        # set_name pins the docname to the SAP CardCode, bypassing the
-        # site's "Customer Naming By" setting entirely
-        doc.insert(ignore_permissions=True, set_name=card_code)
-        created += 1
-
-    msg = _("Customers synced from SAP: {0} created, {1} updated, {2} renamed to their SAP CardCode, "
-            "{3} put on a sales person's round, {4} scanned").format(
-                created, updated, renamed, reassigned, len(rows))
-    log_sap("Masters", "Success", "BusinessPartners", message=msg)
-    frappe.db.commit()
-    return msg
+def sync_suppliers():
+    from stock_addon.stock_addon.sap_integration.partners import sync
+    return sync("Supplier")
 
 
 # ----------------------------------------------------------- scheduler
@@ -894,9 +837,16 @@ def _sync_customers():
 MASTER_JOBS = (
     ("items",      "sync_items",      "sync_interval_items",      5),
     ("customers",  "sync_customers",  "sync_interval_customers",  5),
+    ("suppliers",  "sync_suppliers",  "sync_interval_suppliers",  5),
     ("taxes",      "sync_taxes",      "sync_interval_taxes",      5),
     ("currencies", "sync_currencies", "sync_interval_currencies", 5),
     ("pricing",    "sync_pricing",    "sync_interval_pricing",    5),
+    # These have no interval to set: they change rarely, or cost too much to ask.
+    ("accounts",       "sync_chart_of_accounts", "", 60),
+    ("cost_centres",   "sync_cost_centres",      "", 60),
+    ("exchange_rates", "sync_exchange_rates",    "", 15),
+    ("bills",          "bills_of_materials",     "", 60),
+    ("assets",         "sync_fixed_assets",      "", 1440),
 )
 
 DEFAULT_MASTER_INTERVAL = 5
@@ -906,11 +856,21 @@ def _master_runner(key):
     if key == "pricing":
         from stock_addon.stock_addon.sap_integration.pricing import sync_pricing
         return sync_pricing
+    if key in ("customers", "suppliers"):
+        from stock_addon.stock_addon.sap_integration.partners import tick
+        return lambda: tick("Customer" if key == "customers" else "Supplier")
+    if key == "bills":
+        from stock_addon.stock_addon.sap_integration.production import read_bills
+        return read_bills
+    from stock_addon.stock_addon.sap_integration import accounts
     return {
         "items": sync_items,
-        "customers": sync_customers,
         "taxes": sync_taxes,
         "currencies": sync_currencies,
+        "accounts": accounts.sync_chart_of_accounts,
+        "cost_centres": accounts.sync_cost_centres,
+        "exchange_rates": accounts.sync_exchange_rates,
+        "assets": accounts.sync_fixed_assets,
     }[key]
 
 
@@ -921,7 +881,7 @@ def _interval_minutes(settings, fieldname, default):
     unset field reads as 0 — which must mean "the default", not "run
     every tick".
     """
-    minutes = cint(settings.get(fieldname))
+    minutes = cint(settings.get(fieldname)) if fieldname else 0
     return minutes if minutes > 0 else default
 
 
@@ -954,7 +914,8 @@ def scheduled_masters_sync():
 
     settings = get_settings()
     for key, flag, field, default in MASTER_JOBS:
-        if not cint(settings.get(flag)):
+        # A switch, or which way something goes.
+        if not cint(settings.get(flag)) and settings.get(flag) not in (FROM_SAP, BOTH):
             continue
         if not _due(key, _interval_minutes(settings, field, default)):
             continue

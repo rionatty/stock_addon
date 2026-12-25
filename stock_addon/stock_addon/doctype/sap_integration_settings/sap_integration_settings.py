@@ -70,8 +70,45 @@ def sync_items_now():
 @frappe.whitelist()
 def sync_customers_now():
     _require_manager()
-    from stock_addon.stock_addon.sap_integration.masters import sync_customers
-    return sync_customers()
+    from stock_addon.stock_addon.sap_integration.partners import sync_now
+    return sync_now("Customer")
+
+
+@frappe.whitelist()
+def sync_suppliers_now():
+    _require_manager()
+    from stock_addon.stock_addon.sap_integration.partners import sync_now
+    return sync_now("Supplier")
+
+
+@frappe.whitelist()
+def sync_accounts_now():
+    _require_manager()
+    from stock_addon.stock_addon.sap_integration import accounts
+    # The accounts first: what else comes from SAP is booked to them.
+    return "\n".join((accounts.sync_chart_of_accounts(), accounts.sync_cost_centres(),
+                      accounts.sync_exchange_rates()))
+
+
+@frappe.whitelist()
+def sync_assets_now():
+    _require_manager()
+    from stock_addon.stock_addon.sap_integration.accounts import sync_fixed_assets
+    return sync_fixed_assets()
+
+
+@frappe.whitelist()
+def sync_bills_of_materials_now():
+    _require_manager()
+    from stock_addon.stock_addon.sap_integration.production import read_bills_now
+    return read_bills_now()
+
+
+@frappe.whitelist()
+def take_balances_now():
+    _require_manager()
+    from stock_addon.stock_addon.sap_integration.stock_moves import take_balances
+    return take_balances()
 
 
 @frappe.whitelist()
@@ -114,6 +151,13 @@ def pull_transfers_now():
     _require_manager()
     from stock_addon.stock_addon.sap_integration.stock_pull import pull_van_transfers
     return pull_van_transfers()
+
+
+@frappe.whitelist()
+def pull_everything_now():
+    """The button of the Sync Monitor: stock first, so that what was sold and
+    used is there when that comes in."""
+    return "\n".join((pull_transfers_now(), pull_documents_now()))
 
 
 @frappe.whitelist()
