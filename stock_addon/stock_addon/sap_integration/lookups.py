@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, getdate, nowdate
 
-from stock_addon.stock_addon.sap_integration.connection import get_settings, is_cancelled
+from stock_addon.stock_addon.sap_integration.connection import SAPClient, SAPError, get_settings, is_cancelled
 from stock_addon.stock_addon.sap_integration.pulling import Skip
 
 
@@ -124,6 +124,42 @@ def dimension_for(cost_centre):
     code, dimension = frappe.db.get_value(
         "Cost Center", cost_centre, ["custom_sap_cost_centre", "custom_sap_dimension"]) or (None, None)
     return {DIMENSIONS[max(1, min(5, cint(dimension))) - 1]: code} if code else {}
+
+
+# ------------------------------------------------------------- currencies
+def sap_currency(currency):
+    """What SAP calls a currency of ours.
+
+    Its codes are typed in by hand: the dollar can be USD over there, or US$,
+    or $. The international code beside it says which one it is.
+    """
+    for fresh in (False, True):          # kept for an hour, and it may be new there
+        rows = _sap_currencies(fresh)
+        for field in ("Code", "DocumentsCode"):
+            for row in rows:
+                if row[field].upper() == currency.upper():
+                    return row["Code"]
+    if not rows:
+        return currency                  # SAP will not show its list
+    raise SAPError(
+        f"SAP has no currency {currency}. It has {', '.join(row['Code'] for row in rows)}. Add {currency} there, "
+        f"under Administration > Setup > Financials > Currencies, or enter {currency} as the International Code "
+        "of the one that is meant.")
+
+
+def _sap_currencies(fresh=False):
+    key = "sap_currencies"
+    rows = None if fresh else frappe.cache().get_value(key, expires=True)
+    if rows is None:
+        try:
+            found = SAPClient().get_all("Currencies")
+        except SAPError as e:
+            if not e.refused:
+                raise
+            found = []
+        rows = [{field: (row.get(field) or "").strip() for field in ("Code", "DocumentsCode")} for row in found]
+        frappe.cache().set_value(key, rows, expires_in_sec=3600)
+    return rows
 
 
 # -------------------------------------------------------------------- tax

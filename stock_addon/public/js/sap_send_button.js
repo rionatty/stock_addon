@@ -39,11 +39,12 @@
 	}
 
 	function headline(frm, text, failed) {
-		const why = failed
-			? ` <a href="/app/sap-integration-log?reference_name=${encodeURIComponent(frm.doc.name)}">${__("See why")}</a>`
-			: "";
+		if (!failed) return frm.dashboard.set_headline(text);
+		const why = ((frm.doc.__onload || {}).sap || {}).why;
+		const log = `/app/sap-integration-log?reference_name=${encodeURIComponent(frm.doc.name)}`;
 		frm.dashboard.set_headline(
-			failed ? `<span style="color:var(--red-600,#dc3545)">${text}</span>${why}` : text
+			`<span style="color:var(--red-600,#dc3545)">${text}${why ? ` ${escape(why)}` : ""}</span>` +
+			` <a href="${log}">${why ? __("Details") : __("See why")}</a>`
 		);
 	}
 

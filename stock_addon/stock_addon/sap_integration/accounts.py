@@ -46,6 +46,7 @@ from stock_addon.stock_addon.sap_integration.lookups import (
     dimension_for,
     party_for,
     refuse_unwanted,
+    sap_currency,
 )
 from stock_addon.stock_addon.sap_integration.partners import KINDS, card_code
 from stock_addon.stock_addon.sap_integration.pulling import (
@@ -551,7 +552,7 @@ def journal_payload(doc, rows, remark=None):
         else:
             line["AccountCode"] = _account_code(row.account)
         if row.get("account_currency") and row.account_currency != ours:
-            line.update(FCCurrency=row.account_currency, FCDebit=flt(row.debit_in_account_currency),
+            line.update(FCCurrency=sap_currency(row.account_currency), FCDebit=flt(row.debit_in_account_currency),
                         FCCredit=flt(row.credit_in_account_currency))
         if row.get("user_remark"):
             line["LineMemo"] = row.user_remark[:50]

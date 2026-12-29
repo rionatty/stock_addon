@@ -42,6 +42,11 @@ class SAPError(frappe.ValidationError):
     refused = False
     # The HTTP status it answered with, where it answered.
     status = None
+    # SAP's own number for what is wrong and its own words, where it gave
+    # them, and what it had been sent.
+    code = None
+    said = ""
+    payload = None
 
 
 class SAPUnsure(SAPError):
@@ -100,6 +105,19 @@ def odata_key(value):
         return str(value)
     # A code can hold a slash or a #, which would end the path there.
     return quote(odata_text(value), safe="'")
+
+
+def _what_it_said(resp):
+    """(SAP's number for an error, its words). How the two are written differs
+    from one version of the Service Layer to the next."""
+    try:
+        error = resp.json()["error"]
+        words = error.get("message")
+        if isinstance(words, dict):
+            words = words.get("value")
+        return cint(error.get("code")), " ".join((words or "").split())
+    except Exception:
+        return None, ""
 
 
 def is_cancelled(row):
@@ -323,7 +341,7 @@ class SAPClient:
         except requests.exceptions.RequestException as e:
             raise SAPError(f"SAP Login failed: no answer from SAP ({str(e)[:300]})") from e
         if resp.status_code != 200:
-            raise SAPError(f"SAP Login failed ({resp.status_code}): {resp.text[:500]}")
+            raise SAPError(f"SAP Login failed ({resp.status_code}): {_what_it_said(resp)[1] or resp.text[:500]}")
         cookies = resp.cookies.get_dict()
         frappe.cache().set_value(SESSION_CACHE_KEY, json.dumps(cookies), expires_in_sec=20 * 60)
         return cookies
@@ -374,6 +392,8 @@ class SAPClient:
             error = (SAPError if refused or method == "GET" else SAPUnsure)(message)
             error.refused = refused
             error.status = resp.status_code
+            error.code, error.said = _what_it_said(resp)
+            error.payload = payload
             raise error
         if resp.status_code == 204 or not resp.content:
             return {}

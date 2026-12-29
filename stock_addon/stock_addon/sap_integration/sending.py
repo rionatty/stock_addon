@@ -52,6 +52,7 @@ from stock_addon.stock_addon.sap_integration.connection import (
     sending_started,
     single_flight,
 )
+from stock_addon.stock_addon.sap_integration.refusals import explained
 
 # custom_sap_sync_status
 PENDING = "Pending"                  # saved or cancelled here, on its way
@@ -265,8 +266,8 @@ def is_in_sap(doctype, name):
     if entry:
         return cint(entry)
     if frappe.db.get_value(doctype, name, "custom_sap_sync_status") in (PENDING, FAILED, CHECK):
-        raise SAPError(f"{name} has to be in SAP first, and is not: the SAP Integration Log says why. "
-                       "This one follows it by itself.")
+        raise SAPError(f"{name} has to be in SAP first, and is not. This one follows it by itself. "
+                       + (why_not(doctype, name) or "The SAP Integration Log says why."))
     return None
 
 
@@ -410,8 +411,7 @@ def _failed(doc, status, endpoint, payload, error):
             stamp(doc, status)
         except Exception:
             pass
-    # SAP's errors rarely say which field or line it objected to, and the
-    # payload usually shows it.
+    # What was sent goes with it: that shows what SAP objected to.
     sent = ""
     if payload is not None:
         try:
@@ -419,7 +419,16 @@ def _failed(doc, status, endpoint, payload, error):
         except Exception:
             sent = str(payload)[:4000]
         sent = f"\n\n--- payload sent ---\n{sent}"
-    log_sap("Push", "Failed", endpoint, doc.doctype, doc.name, message=f"{error}{sent}")
+    log_sap("Push", "Failed", endpoint, doc.doctype, doc.name, message=f"{explained(error)}{sent}")
+
+
+def why_not(doctype, name):
+    """Why the last try failed, in words: how its log entry begins."""
+    last = frappe.get_all("SAP Integration Log", filters={
+        "direction": "Push", "status": "Failed", "reference_doctype": doctype, "reference_name": name},
+        fields=["message"], order_by="creation desc", limit=1)
+    words = (last[0].message or "").split("\n\n")[0].strip() if last else ""
+    return "" if "{" in words else words[:800]       # an older entry begins with SAP's JSON
 
 
 def document_keys(result, key="DocEntry", number="DocNum"):
@@ -694,7 +703,7 @@ def _cancel(doc, flow):
     except Exception as e:
         stamp(doc, CANCEL_FAILED)
         log_sap("Push", "Failed", endpoint, doc.doctype, doc.name, doc.get("custom_sap_docentry"),
-                message=f"{doc.name} was cancelled here but is still standing in SAP. {e}")
+                message=f"{doc.name} could not be cancelled in SAP. {explained(e)}")
         return False
     stamp(doc, CANCELLED)
     log_sap("Push", "Success", endpoint, doc.doctype, doc.name, docentry,
@@ -760,6 +769,8 @@ def show_on_form(doc, method=None):
             "remove": left,
             # Is SAP asked before anything goes there a second time?
             "asks": bool(flow.put or flow.find(doc)),
+            "why": (why_not(doc.doctype, doc.name)
+                    if doc.get("custom_sap_sync_status") in (FAILED, CANCEL_FAILED) else ""),
         })
     except Exception:
         # The document has to open all the same.
@@ -799,7 +810,10 @@ def push_document(doctype, name, force=0):
             return _("{0} had reached SAP as document {1}, and it was cancelled there. No second one was "
                      "sent; use Resend to SAP if there should be one.").format(name, number)
         return _("{0} is in SAP as document {1}.").format(name, number)
-    return _("{0} could not be sent — see the SAP Integration Log for the reason.").format(name)
+    if doc.get("custom_sap_sync_status") == CHECK:
+        return _might_be_there(doc)
+    return _("{0} could not be sent.").format(name) + " " + (
+        why_not(doctype, name) or _("See the SAP Integration Log for the reason."))
 
 
 @frappe.whitelist()
@@ -840,8 +854,8 @@ def cancel_document(doctype, name):
         frappe.throw(_("{0} is not cancelled here.").format(name))
     if entered_in_sap(doc):
         frappe.throw(_("{0} was entered in SAP, so it has to be cancelled there.").format(name))
-    return cancel_in_sap(doctype, name) or _(
-        "SAP would not cancel {0} — see the SAP Integration Log for the reason.").format(name)
+    return (cancel_in_sap(doctype, name) or why_not(doctype, name)
+            or _("SAP would not cancel {0}. See the SAP Integration Log for the reason.").format(name))
 
 
 def _for_sending(doctype, name):

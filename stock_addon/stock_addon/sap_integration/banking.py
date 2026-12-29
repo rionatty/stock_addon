@@ -54,6 +54,7 @@ from stock_addon.stock_addon.sap_integration.lookups import (
     dimension_for,
     party_for,
     refuse_unwanted,
+    sap_currency,
 )
 from stock_addon.stock_addon.sap_integration.partners import card_code
 from stock_addon.stock_addon.sap_integration.pulling import (
@@ -502,7 +503,7 @@ def build_deposit(doc):
     payload = {
         "DepositType": "dtCash",
         "DepositDate": _sap_date(doc.posting_date),
-        "DepositCurrency": frappe.get_cached_value("Company", doc.company, "default_currency"),
+        "DepositCurrency": sap_currency(frappe.get_cached_value("Company", doc.company, "default_currency")),
         "AllocationAccount": _account_code(cash),
         "DepositAccount": _account_code(bank),
         "TotalLC": amount,

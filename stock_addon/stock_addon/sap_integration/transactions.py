@@ -33,7 +33,7 @@ from stock_addon.stock_addon.sap_integration.connection import (
     origin_text,
 )
 from stock_addon.stock_addon.sap_integration.directions import switched_off
-from stock_addon.stock_addon.sap_integration.lookups import tax_is_in_prices
+from stock_addon.stock_addon.sap_integration.lookups import sap_currency, tax_is_in_prices
 from stock_addon.stock_addon.sap_integration.partners import card_code
 from stock_addon.stock_addon.sap_integration.sending import (  # noqa: F401
     Flow,
@@ -443,7 +443,7 @@ def _set_currency(payload, doc):
     company_currency = frappe.get_cached_value("Company", doc.company, "default_currency")
     currency = doc.get("currency")
     if currency and currency != company_currency:
-        payload["DocCurrency"] = currency
+        payload["DocCurrency"] = sap_currency(currency)
         payload["DocRate"] = flt(doc.get("conversion_rate"))
 
 

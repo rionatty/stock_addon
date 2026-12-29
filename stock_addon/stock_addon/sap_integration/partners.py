@@ -39,6 +39,8 @@ from stock_addon.stock_addon.sap_integration.connection import (
     single_flight,
 )
 from stock_addon.stock_addon.sap_integration.directions import switched_off
+from stock_addon.stock_addon.sap_integration.lookups import sap_currency
+from stock_addon.stock_addon.sap_integration.refusals import explained
 from stock_addon.stock_addon.sap_integration.sending import (
     FAILED,
     PENDING,
@@ -48,6 +50,7 @@ from stock_addon.stock_addon.sap_integration.sending import (
     register,
     send,
     stamp,
+    why_not,
 )
 
 ENTITY = "BusinessPartners"
@@ -885,7 +888,7 @@ def _create_there(run, party):
     code = party.custom_sap_cardcode
     payload = {"CardCode": code, "CardType": kind.card_type, **run.to_sap(values)}
     if party.default_currency:
-        payload["Currency"] = party.default_currency
+        payload["Currency"] = sap_currency(party.default_currency)
     run.client.post(ENTITY, payload)
     run.write(party, {}, {"CardCode": code}, {field: _mark(value) for field, value in values.items()}, values)
 
@@ -915,7 +918,7 @@ def send_changes(doctype, docname):
             # It is sent again with whatever else failed.
             stamp(doc, FAILED)
             log_sap("Push", "Failed", ENTITY, doctype, docname, party.custom_sap_cardcode,
-                    f"The change to {docname} did not reach SAP: {e}")
+                    f"The change to {docname} did not reach SAP. {explained(e)}")
         else:
             if run.sent:
                 log_sap("Push", "Success", ENTITY, doctype, docname, party.custom_sap_cardcode,
@@ -935,7 +938,7 @@ def card_code(doctype, name):
         if send(doctype, name):
             return frappe.db.get_value(doctype, name, "custom_sap_cardcode")
         raise SAPError(f"{doctype} '{name}' is not in SAP yet, and could not be sent there. "
-                       "The SAP Integration Log says why.")
+                       + (why_not(doctype, name) or "The SAP Integration Log says why."))
     raise SAPError(
         f"{doctype} '{name}' has no SAP CardCode. Run 'Sync {kind.noun}' in SAP Integration Settings, or "
         f"switch on sending {kind.noun.lower()} to SAP there.")
