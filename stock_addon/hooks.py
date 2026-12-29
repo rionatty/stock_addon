@@ -201,7 +201,7 @@ override_whitelisted_methods = {
 #         Material Request.custom_van_request / custom_van_return /
 #             custom_dales_order / custom_total_qty / custom_total_stock_value /
 #             custom_request_form / custom_narration
-#         Material Request Item.custom_sales_price
+#         Material Request Item.custom_sales_price / custom_return_reason
 #         Sales Order Item.custom_sales_price
 #         Stock Entry.custom_sales_rep_confirmed
 #         Item Group.custom_van_sell
@@ -248,6 +248,7 @@ fixtures = [
                     "Material Request-custom_request_form",
                     "Material Request-custom_narration",
                     "Material Request Item-custom_sales_price",
+                    "Material Request Item-custom_return_reason",
                     "Sales Order Item-custom_sales_price",
                     "Stock Entry-custom_sales_rep_confirmed",
                     "Item Group-custom_van_sell",

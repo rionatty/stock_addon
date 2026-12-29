@@ -286,6 +286,18 @@
  },
  {
   "doctype": "Custom Field",
+  "name": "Material Request Item-custom_return_reason",
+  "dt": "Material Request Item",
+  "fieldname": "custom_return_reason",
+  "label": "Return Reason",
+  "fieldtype": "Data",
+  "insert_after": "custom_sales_price",
+  "in_list_view": 0,
+  "description": "Why the rep returns this item, as picked in the Sales Pro mobile app.",
+  "module": "Stock Addon"
+ },
+ {
+  "doctype": "Custom Field",
   "name": "Sales Order Item-custom_sales_price",
   "dt": "Sales Order Item",
   "fieldname": "custom_sales_price",
