@@ -932,7 +932,9 @@
   "insert_after": "custom_receiver_signature",
   "module": "Stock Addon",
   "description": "The document's own number in the Sales Pro app — what the rep sees on their phone, including the offline number it was given before it reached ERPNext. Lets a document here be traced back to the one they raised. Not unique: offline numbers are issued per device, so two reps can produce the same one.",
-  "in_standard_filter": 1
+  "in_standard_filter": 1,
+  "search_index": 1,
+  "no_copy": 1
  },
  {
   "doctype": "Custom Field",
@@ -944,7 +946,9 @@
   "insert_after": "custom_sap_docnum",
   "module": "Stock Addon",
   "description": "The document's own number in the Sales Pro app — what the rep sees on their phone, including the offline number it was given before it reached ERPNext. Lets a document here be traced back to the one they raised. Not unique: offline numbers are issued per device, so two reps can produce the same one.",
-  "in_standard_filter": 1
+  "in_standard_filter": 1,
+  "search_index": 1,
+  "no_copy": 1
  },
  {
   "doctype": "Custom Field",
@@ -1888,5 +1892,45 @@
   "report_hide": 1,
   "description": "SAP's line number plus one, on a document entered in SAP.",
   "module": "Stock Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Material Request Item-custom_return_reason",
+  "dt": "Material Request Item",
+  "fieldname": "custom_return_reason",
+  "label": "Return Reason",
+  "fieldtype": "Data",
+  "insert_after": "custom_sales_price",
+  "in_list_view": 0,
+  "description": "Why the rep returns this item, as picked in the Sales Pro mobile app.",
+  "module": "Stock Addon"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payment Entry-custom_sales_pro_reference",
+  "dt": "Payment Entry",
+  "fieldname": "custom_sales_pro_reference",
+  "label": "Sales Pro Reference",
+  "fieldtype": "Data",
+  "insert_after": "remarks",
+  "module": "Stock Addon",
+  "description": "The document's own number in the Sales Pro app — what the rep sees on their phone, including the offline number it was given before it reached ERPNext. Lets a document here be traced back to the one they raised. Not unique: offline numbers are issued per device, so two reps can produce the same one.",
+  "in_standard_filter": 1,
+  "search_index": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Order-custom_sales_pro_reference",
+  "dt": "Sales Order",
+  "fieldname": "custom_sales_pro_reference",
+  "label": "Sales Pro Reference",
+  "fieldtype": "Data",
+  "insert_after": "po_no",
+  "module": "Stock Addon",
+  "description": "The document's own number in the Sales Pro app — what the rep sees on their phone, including the offline number it was given before it reached ERPNext. Lets a document here be traced back to the one they raised. Not unique: offline numbers are issued per device, so two reps can produce the same one.",
+  "in_standard_filter": 1,
+  "search_index": 1,
+  "no_copy": 1
  }
 ]

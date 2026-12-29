@@ -25,9 +25,10 @@ from frappe.utils import flt
 
 def keep_the_price_on_the_receipt(doc, method=None):
     """The phone has printed the receipt and taken the money by the time its
-    invoice arrives. It knows the price lists and the special prices from SAP,
-    but none of the other discounts; giving one here would leave ERPNext and
-    SAP with another total than the customer has on paper.
+    invoice arrives. It worked out the discounts itself (salespro_promotions);
+    an app older than 2.1.1 knows only the price lists and the special prices
+    from SAP. Giving a discount here would leave ERPNext and SAP with another
+    total than the customer has on paper.
     """
     if doc.is_new() and doc.get("custom_sales_pro_reference"):
         doc.ignore_pricing_rule = 1

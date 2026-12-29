@@ -189,13 +189,16 @@ after_migrate = [
 #         Material Request.custom_van_request / custom_van_return /
 #             custom_dales_order / custom_total_qty / custom_total_stock_value /
 #             custom_request_form / custom_narration
-#         Material Request Item.custom_sales_price
+#         Material Request Item.custom_sales_price / custom_return_reason
 #         Sales Order Item.custom_sales_price
 #         Stock Entry.custom_sales_rep_confirmed
 #         Item Group.custom_van_sell
 #         Lead.custom_tin_number
 #         Sales Invoice.custom_efris_fdn / custom_efris_verification_code /
 #             custom_efris_qr_code
+#         Sales Invoice / Payment Entry / Sales Order / Material Request
+#             .custom_sales_pro_reference (the app's OFF-… number; indexed —
+#             the app looks it up before re-sending, so nothing posts twice)
 fixtures = [
     {
         "dt": "Custom Field",
@@ -311,6 +314,7 @@ fixtures = [
                     "Material Request-custom_request_form",
                     "Material Request-custom_narration",
                     "Material Request Item-custom_sales_price",
+                    "Material Request Item-custom_return_reason",
                     "Sales Order Item-custom_sales_price",
                     "Stock Entry-custom_sales_rep_confirmed",
                     "Item Group-custom_van_sell",
@@ -318,6 +322,10 @@ fixtures = [
                     "Sales Invoice-custom_efris_fdn",
                     "Sales Invoice-custom_efris_verification_code",
                     "Sales Invoice-custom_efris_qr_code",
+                    "Sales Invoice-custom_sales_pro_reference",
+                    "Payment Entry-custom_sales_pro_reference",
+                    "Sales Order-custom_sales_pro_reference",
+                    "Material Request-custom_sales_pro_reference",
                 ],
             ]
         ]

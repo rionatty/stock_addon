@@ -7,8 +7,10 @@ On every save/submit (wired to ``validate`` in hooks.py) we:
 
 1. Populate ``custom_sales_price`` (unit selling price per STOCK UoM):
      a. rows pulled in via "Get Items From" a Material Request arrive with the
-        MR line TOTAL auto-copied into this field by Frappe's doc mapper —
-        normalise it to the unit price (total / MR stock qty);
+        MR line's price auto-copied into this field by Frappe's doc mapper.
+        That is the unit price, or the line TOTAL on requests from older
+        versions of the mobile app — normalised to the unit price
+        (total / MR stock qty);
      b. otherwise fill an empty price from the MR line or the default selling
         Item Price (same per-stock-UoM logic the Inventory Counting doctype
         uses). A user-edited price is never clobbered.
@@ -35,12 +37,36 @@ def _row_stock_qty(row):
 	return flt(row.get("qty")) * (flt(row.get("conversion_factor")) or 1.0)
 
 
-def _mr_price_info(row):
-	"""(unit_price, line_total) from the source Material Request line.
+def _prices_are_line_totals(material_request, cache):
+	"""Whether the prices on this request's lines are line TOTALS.
 
-	MR Item.custom_sales_price holds the line TOTAL (that's what the mobile
-	app sends), so unit = total / MR stock qty. Returns (None, None) when the
-	row has no MR source or the MR line carries no price."""
+	The mobile app sends the unit price; its older versions sent price x
+	quantity. The request's total value is the sum of price x quantity from
+	both, so the reading that lands nearer to it is the right one. Nearer in
+	proportion, because the office may have changed quantities since."""
+	if material_request not in cache:
+		value = flt(
+			frappe.db.get_value("Material Request", material_request, "custom_total_stock_value")
+		)
+		lines = frappe.get_all(
+			"Material Request Item",
+			filters={"parent": material_request},
+			fields=["custom_sales_price", "stock_qty"],
+		)
+
+		def off(amount):
+			return max(amount, value) / min(amount, value) if amount > 0 else float("inf")
+
+		cache[material_request] = value > 0 and off(
+			sum(flt(d.custom_sales_price) for d in lines)
+		) < off(sum(flt(d.custom_sales_price) * flt(d.stock_qty) for d in lines))
+	return cache[material_request]
+
+
+def _mr_price_info(row, cache):
+	"""(unit_price, price as it stands on the line) of the source Material
+	Request line. Returns (None, None) when the row has no MR source or the MR
+	line carries no price."""
 	mr_item = row.get("material_request_item")
 	if not mr_item:
 		return None, None
@@ -48,7 +74,7 @@ def _mr_price_info(row):
 		mr = frappe.db.get_value(
 			"Material Request Item",
 			mr_item,
-			["custom_sales_price", "stock_qty", "qty", "conversion_factor"],
+			["parent", "custom_sales_price", "stock_qty", "qty", "conversion_factor"],
 			as_dict=True,
 		)
 	except Exception:
@@ -57,6 +83,9 @@ def _mr_price_info(row):
 		return None, None
 
 	line_total = flt(mr.custom_sales_price)
+	if not _prices_are_line_totals(mr.parent, cache):
+		return line_total, line_total
+
 	stock_qty = flt(mr.get("stock_qty")) or (
 		flt(mr.get("qty")) * (flt(mr.get("conversion_factor")) or 1.0)
 	)
@@ -84,6 +113,7 @@ def _unit_price_from_price_list(item_code, cache):
 def set_sales_prices_and_totals(doc, method=None):
 	"""Fill unit sales prices, row totals and the document-level totals."""
 	rate_cache = {}
+	request_cache = {}
 	total_qty = 0.0
 	total_sales = 0.0
 
@@ -92,12 +122,12 @@ def set_sales_prices_and_totals(doc, method=None):
 			continue
 
 		# 1. Unit selling price. Frappe's doc mapper auto-copies the MR line's
-		#    custom_sales_price (a line TOTAL) into this field on Get Items
-		#    From, so a value equal to the raw MR total is normalised to the
-		#    unit price; an empty value is filled from the MR or the default
+		#    custom_sales_price into this field on Get Items From, so a value
+		#    equal to it is set to the unit price (the MR line may hold a line
+		#    TOTAL); an empty value is filled from the MR or the default
 		#    selling Item Price. A genuinely user-edited price is left alone.
 		current = flt(row.get("custom_sales_price"))
-		mr_unit, mr_total = _mr_price_info(row)
+		mr_unit, mr_total = _mr_price_info(row, request_cache)
 		if mr_unit is not None and (not current or abs(current - mr_total) < 0.005):
 			row.custom_sales_price = flt(mr_unit)
 		elif not current:

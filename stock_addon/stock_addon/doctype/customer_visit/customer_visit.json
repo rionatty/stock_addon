@@ -19,6 +19,7 @@
   "made_sale",
   "column_break_outcome",
   "feedback",
+  "custom_sales_pro_reference",
   "section_location",
   "custom_location_coordinates",
   "custom_location_map",
@@ -104,6 +105,15 @@
    "label": "Feedback"
   },
   {
+   "description": "The document's own number in the Sales Pro app. The app looks it up before it sends again, so nothing is posted twice.",
+   "fieldname": "custom_sales_pro_reference",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Sales Pro Reference",
+   "no_copy": 1,
+   "search_index": 1
+  },
+  {
    "fieldname": "section_location",
    "fieldtype": "Section Break",
    "label": "Location"
@@ -132,7 +142,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-07 00:00:00.000000",
+ "modified": "2026-12-29 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock Addon",
  "name": "Customer Visit",
