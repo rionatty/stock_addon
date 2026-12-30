@@ -29,7 +29,7 @@ def _may_submit(doctype, doc=None):
 
 
 def _may_post_expense(doctype, doc=None):
-	# make_journal_entry itself asks for no permission.
+	# Posting submits a Journal Entry: make_journal_entry asks for the same.
 	return frappe.has_permission(doctype, "write", doc=doc) and frappe.has_permission(
 		"Journal Entry", "submit"
 	)

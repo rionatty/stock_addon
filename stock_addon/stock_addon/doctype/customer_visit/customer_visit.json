@@ -85,7 +85,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Outcome",
-   "options": "\nOrder placed\nNo order\nCustomer absent\nShop closed\nPayment collected\nFollow-up required"
+   "options": "\nOrder placed\nNo order\nHas stock\nCustomer absent\nPrice concern\nShop closed\nPayment collected\nFollow-up required\nOther"
   },
   {
    "default": "0",
@@ -142,7 +142,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-29 12:00:00.000000",
+ "modified": "2026-12-30 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock Addon",
  "name": "Customer Visit",

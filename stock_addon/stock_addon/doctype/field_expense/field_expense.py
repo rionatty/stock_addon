@@ -76,8 +76,20 @@ class FieldExpense(Document):
 
 @frappe.whitelist()
 def make_journal_entry(source_name):
-	"""Create + submit a Journal Entry that posts this Field Expense."""
+	"""Create + submit a Journal Entry that posts this Field Expense.
+
+	The entry is made without its own permission checks, so the login must have
+	the right to submit one, besides the right to change this expense: reps
+	have the second for the expenses they send."""
 	doc = frappe.get_doc("Field Expense", source_name)
+	if not (
+		frappe.has_permission("Field Expense", "write", doc=doc)
+		and frappe.has_permission("Journal Entry", "submit")
+	):
+		frappe.throw(
+			_("Your login may not post expenses: that takes the right to submit Journal Entries."),
+			frappe.PermissionError,
+		)
 
 	if doc.journal_entry:
 		frappe.throw(

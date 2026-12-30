@@ -282,23 +282,34 @@ def targets(fiscal_year=None):
 def stock_count_differences(from_date, to_date):
 	"""Van stock counts (Inventory Counting) in the period: what was counted
 	against what the system held, per item. Reconciliation's Variance comes
-	from here — on the phone it was hard-coded to 0."""
+	from here — on the phone it was hard-coded to 0.
+
+	An item counted in cartons and in pieces has two rows, each with all of the
+	system's stock on it: they are added up here and compared with it once."""
 	rep = _rep()
 	if not rep.van:
 		return []
 	f, t = _period(from_date, to_date)
 	return frappe.db.sql(
 		"""
-		SELECT ic.name AS count_name, ic.count_date, IFNULL(ic.status, '') AS status,
-		       IFNULL(ic.stock_reconciliation, '') AS stock_reconciliation,
-		       ici.item_code, ici.item_name, IFNULL(ici.batch_no, '') AS batch_no,
-		       ici.in_warehouse_qty AS system_qty, ici.stock_qty AS counted_qty,
-		       ici.variance, ici.variance_value, IFNULL(ici.stock_uom, '') AS stock_uom
-		FROM `tabInventory Counting Item` ici
-		JOIN `tabInventory Counting` ic ON ic.name = ici.parent
-		WHERE ic.docstatus = 1 AND ic.count_date BETWEEN %(f)s AND %(t)s
-		  AND (ic.warehouse = %(van)s OR ici.warehouse = %(van)s)
-		ORDER BY ic.count_date DESC, ic.name, ici.idx
+		SELECT x.*, x.variance * x.selling_rate AS variance_value FROM (
+			SELECT ic.name AS count_name, ic.count_date, IFNULL(ic.status, '') AS status,
+			       IFNULL(ic.stock_reconciliation, '') AS stock_reconciliation,
+			       ici.item_code, MAX(ici.item_name) AS item_name, IFNULL(ici.batch_no, '') AS batch_no,
+			       MAX(ici.in_warehouse_qty) AS system_qty, SUM(ici.stock_qty) AS counted_qty,
+			       CASE WHEN MAX(ici.counted) = 1
+			            THEN SUM(CASE WHEN ici.counted = 1 THEN ici.stock_qty ELSE 0 END) - MAX(ici.in_warehouse_qty)
+			            ELSE 0 END AS variance,
+			       MAX(ici.selling_rate) AS selling_rate, MAX(IFNULL(ici.stock_uom, '')) AS stock_uom,
+			       MIN(ici.idx) AS idx
+			FROM `tabInventory Counting Item` ici
+			JOIN `tabInventory Counting` ic ON ic.name = ici.parent
+			WHERE ic.docstatus = 1 AND ic.count_date BETWEEN %(f)s AND %(t)s
+			  AND (ic.warehouse = %(van)s OR ici.warehouse = %(van)s)
+			GROUP BY ic.name, ic.count_date, ic.status, ic.stock_reconciliation,
+			         ici.item_code, ici.warehouse, IFNULL(ici.batch_no, '')
+		) x
+		ORDER BY x.count_date DESC, x.count_name, x.idx
 		""",
 		{"f": f, "t": t, "van": rep.van},
 		as_dict=True,

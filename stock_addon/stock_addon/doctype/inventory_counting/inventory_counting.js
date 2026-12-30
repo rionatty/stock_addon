@@ -151,7 +151,7 @@ frappe.ui.form.on("Inventory Counting Item", {
 		compute_variance(cdt, cdn);
 	},
 	items_remove(frm) {
-		update_totals(frm);
+		compute_variances(frm);
 	},
 });
 
@@ -198,13 +198,46 @@ function compute_variance(cdt, cdn) {
 	const row = locals[cdt][cdn];
 	const cf = flt(row.conversion_factor) || 1;
 	// counted qty is in the count UoM -> convert to stock UoM for all stock maths
-	const stock_qty = flt(row.counted_qty) * cf;
-	const variance = row.counted ? stock_qty - flt(row.in_warehouse_qty) : 0;
-	frappe.model.set_value(cdt, cdn, "stock_qty", stock_qty);
-	frappe.model.set_value(cdt, cdn, "variance", variance).then(() => {
-		frappe.model.set_value(cdt, cdn, "variance_value", variance * flt(row.selling_rate));
-		tint_variance_rows(cur_frm);
-		update_totals(cur_frm);
+	frappe.model.set_value(cdt, cdn, "stock_qty", flt(row.counted_qty) * cf);
+	compute_variances(cur_frm);
+}
+
+// Rows with the same key count the same stock: one item (and batch) in one
+// warehouse, on several rows when it is counted in more than one unit.
+function stock_key(row) {
+	return [row.item_code, row.warehouse, row.batch_no].map((v) => v || "").join("::");
+}
+
+// The same as on save (calculate_variance): the counted rows of one stock are
+// added up, and the first of them carries the variance. One pass for a whole
+// round of changes: "Copy In-Whse Qty" changes every row at once.
+function compute_variances(frm) {
+	if (frm.variances_due) return;
+	frm.variances_due = setTimeout(() => {
+		frm.variances_due = null;
+		set_variances(frm);
+	});
+}
+
+function set_variances(frm) {
+	const counted = {};
+	(frm.doc.items || []).forEach((row) => {
+		if (!row.counted) return;
+		const key = stock_key(row);
+		if (!counted[key]) counted[key] = { first: row, qty: 0 };
+		counted[key].qty += flt(row.counted_qty) * (flt(row.conversion_factor) || 1);
+	});
+	const changes = [];
+	(frm.doc.items || []).forEach((row) => {
+		const stock = counted[stock_key(row)];
+		const variance = stock && stock.first === row ? stock.qty - flt(row.in_warehouse_qty) : 0;
+		const variance_value = variance * flt(row.selling_rate);
+		if (flt(row.variance) === variance && flt(row.variance_value) === variance_value) return;
+		changes.push(frappe.model.set_value(row.doctype, row.name, { variance, variance_value }));
+	});
+	Promise.all(changes).then(() => {
+		tint_variance_rows(frm);
+		update_totals(frm);
 	});
 }
 
@@ -284,12 +317,16 @@ function set_as_not_counted(frm) {
 }
 
 function copy_in_whse_qty(frm) {
+	const done = new Set();
 	(frm.doc.items || []).forEach((row) => {
 		const cf = flt(row.conversion_factor) || 1;
+		// an item on several rows has its stock once: all of it on the first
+		const on_hand = done.has(stock_key(row)) ? 0 : flt(row.in_warehouse_qty);
+		done.add(stock_key(row));
 		frappe.model.set_value(row.doctype, row.name, "counted", 1);
 		// keep zero variance: counted (count UoM) = on-hand (stock UoM) / cf
-		frappe.model.set_value(row.doctype, row.name, "counted_qty", flt(row.in_warehouse_qty) / cf);
-		frappe.model.set_value(row.doctype, row.name, "stock_qty", flt(row.in_warehouse_qty));
+		frappe.model.set_value(row.doctype, row.name, "counted_qty", on_hand / cf);
+		frappe.model.set_value(row.doctype, row.name, "stock_qty", on_hand);
 		frappe.model.set_value(row.doctype, row.name, "variance", 0);
 		frappe.model.set_value(row.doctype, row.name, "variance_value", 0);
 	});

@@ -85,20 +85,23 @@ class InventoryCounting(Document):
 		counted_qty is entered in the count UoM, so it is first converted to the
 		stock UoM (stock_qty). The on-hand qty and selling rate are already in
 		stock-UoM terms, so the variance and its value are consistent.
+
+		An item counted on several rows (cartons on one, loose pieces on another)
+		is compared with the stock once: its counted rows are added up and the
+		first of them carries the variance. Each row against all of the stock
+		showed a shortage on every one of them.
 		"""
+		for row in self.items:
+			# counted qty (count UoM) -> stock UoM
+			row.stock_qty = flt(row.counted_qty) * (flt(row.conversion_factor) or 1.0)
+			row.variance = 0
+		for rows in rows_by_stock(r for r in self.items if r.counted):
+			rows[0].variance = sum(flt(r.stock_qty) for r in rows) - flt(rows[0].in_warehouse_qty)
+
 		rate_cache = {}
 		total_qty = 0.0
 		total_value = 0.0
 		for row in self.items:
-			cf = flt(row.conversion_factor) or 1.0
-			# counted qty (count UoM) -> stock UoM
-			row.stock_qty = flt(row.counted_qty) * cf
-
-			if row.counted:
-				row.variance = flt(row.stock_qty) - flt(row.in_warehouse_qty)
-			else:
-				row.variance = 0
-
 			# selling rate is resolved per STOCK UoM so it lines up with the
 			# stock-UoM variance
 			if row.item_code:
@@ -147,6 +150,15 @@ class InventoryCounting(Document):
 			self.status = "Closed"
 		else:
 			self.status = "Open"
+
+
+def rows_by_stock(rows):
+	"""The rows in lists that count the same stock: one item (and batch) in one
+	warehouse, on several rows when it is counted in more than one unit."""
+	stock = {}
+	for row in rows:
+		stock.setdefault((row.item_code, row.warehouse, row.batch_no or ""), []).append(row)
+	return list(stock.values())
 
 
 # ---------------------------------------------------------------------- #
@@ -421,7 +433,9 @@ def get_items_for_count(
 @frappe.whitelist()
 def make_inventory_posting(source_name, company=None):
 	"""SAP B1 "Copy to Inventory Posting": create a Stock Reconciliation that
-	sets each counted item to its counted qty. Only counted rows are posted."""
+	sets each counted item to its counted qty. Only counted rows are posted.
+	An item counted on several rows is posted as one line: ERPNext refuses the
+	same item and warehouse twice."""
 	doc = frappe.get_doc("Inventory Counting", source_name)
 
 	if doc.docstatus != 1:
@@ -452,10 +466,13 @@ def make_inventory_posting(source_name, company=None):
 		sr.company = company
 	sr.set_posting_time = 1
 
-	for r in counted_rows:
+	for rows in rows_by_stock(counted_rows):
+		r = rows[0]
 		# Stock Reconciliation works in the STOCK UoM, so post the converted
 		# stock_qty (fall back to counted_qty * conversion_factor for safety)
-		stock_qty = flt(r.stock_qty) or flt(r.counted_qty) * (flt(r.conversion_factor) or 1.0)
+		stock_qty = sum(
+			flt(row.stock_qty) or flt(row.counted_qty) * (flt(row.conversion_factor) or 1.0) for row in rows
+		)
 		item_row = {
 			"item_code": r.item_code,
 			"warehouse": r.warehouse,
